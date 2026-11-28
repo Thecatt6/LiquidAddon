@@ -1,5 +1,7 @@
 package com.liquidaddon.aiming
 
+import com.liquidaddon.aiming.abcurves.AbcurvesWeights
+import com.liquidaddon.aiming.abcurves.AimPlanner
 import net.ccbluex.liquidbounce.config.autoconfig.AutoConfig
 import net.ccbluex.liquidbounce.config.types.group.ValueGroup
 import net.ccbluex.liquidbounce.config.types.list.Tagged
@@ -164,7 +166,14 @@ enum class Smoothing(override val tag: String) : Tagged {
  * Who computes the step: [MATH] is the curve, [AI] is the model LiquidBounce already trained.
  */
 enum class Engine(override val tag: String) : Tagged {
-    MATH("Math"), AI("AI")
+    MATH("Math"), AI("AI"),
+
+    /**
+     * The ABCurves Continuous planner: a learned human reach (a GRU motor plus a coherence selector,
+     * trained on recorded hand motion) drives the step instead of the curve or the combat model.
+     * Tracking mode only; see [AimassistCore.abcurvesStep] and the `abcurves` package.
+     */
+    ABCURVES("ABCurves")
 }
 
 /**
@@ -1130,6 +1139,23 @@ internal class AimassistCore(
     private var previousAim: Rotation? = null
 
     /**
+     * The ABCurves Continuous planner, loaded once from the bundled `abcurves/motor_weights.bin`
+     * (null if the asset is missing or unreadable). Drives the step while [engine] is
+     * [Engine.ABCURVES]; see [abcurvesStep]. It is stateful (it keeps its own 1 kHz causal ring and
+     * its coherence-selector state), so it is reset on a fresh engagement.
+     */
+    private val abcurves: AimPlanner? by lazy {
+        runCatching {
+            val stream = javaClass.classLoader.getResourceAsStream("abcurves/motor_weights.bin")
+                ?: return@runCatching null
+            AimPlanner(AbcurvesWeights.read(stream), 7L) // 7 = the ABCurves default stream seed
+        }.getOrNull()
+    }
+
+    /** The target the planner is currently tracking, so a target switch resets its causal state. */
+    private var abcurvesTarget: Entity? = null
+
+    /**
      * The camera as it was at the end of the previous tick, and what the module itself added to it
      * on that tick. Their difference is the player's own turn: the only input the assist must never
      * fight, and the only one friction may damp.
@@ -1289,6 +1315,7 @@ internal class AimassistCore(
         currentTarget = null
         lastSent = null
         previousAim = null
+        abcurvesTarget = null
         lastSwitch = 0L
         reactionUntil = 0L
         onset.begin(0L, 0, 0f)
@@ -1754,10 +1781,10 @@ internal class AimassistCore(
             // a pause, a glide, a re-entry on the box or a freeze is the biggest of the whole beat,
             // because the target kept moving while the help was off.
             val allowance = slew.apply(gated, slewRise, tickCount)
-            val ai = if (engine == Engine.AI) {
-                aiStep(me, aim, goal, target)
-            } else {
-                null
+            val ai = when (engine) {
+                Engine.AI -> aiStep(me, aim, goal, target)
+                Engine.ABCURVES -> abcurvesStep(me, aim, goal, target)
+                else -> null
             }
 
             if (ai != null) {
@@ -2570,6 +2597,41 @@ internal class AimassistCore(
      * model that was deleted must not leave the module dead. The reason goes to chat, throttled,
      * because a silently degraded engine is worse than a slow one.
      */
+    /**
+     * One tick of the ABCurves Continuous planner, in the same shape as [aiStep]: a (yaw, pitch)
+     * degree step for the tick, or null with a reason if it cannot answer. The planner keeps its own
+     * position in common angular counts; here it is reconciled with the rotation actually executed
+     * ([aim]) and asked for the human reach toward [goal]. The engine then clamps the result to
+     * MaxSpeed, snaps it to the mouse lattice and guards it downstream exactly as it does for the
+     * model, so Range/MaxSpeed/Strength, the GCD lattice and MousePatternGuard are untouched. The
+     * target is given by the scan, never chosen here — which is what keeps the aim exact.
+     */
+    private fun abcurvesStep(
+        me: LocalPlayer,
+        aim: Rotation,
+        goal: Rotation,
+        target: Entity?
+    ): Pair<Float, Float>? {
+        val planner = abcurves ?: return aiUnavailable("abcurves weights missing")
+        // A fresh engagement (or a target switch) restarts the planner's causal state from the
+        // rotation the player is actually at, so the reach begins like a hand that just arrived.
+        if (target !== abcurvesTarget) {
+            planner.reset(7L, aim.yaw.toDouble(), aim.pitch.toDouble())
+            abcurvesTarget = target
+        }
+        // Reconcile with the rotation the engine actually executed last tick (it may have been
+        // clamped by MaxSpeed or snapped to the mouse lattice), then plan this tick's ~50 ms of motion.
+        planner.syncTo(aim.yaw.toDouble(), aim.pitch.toDouble())
+        val step = planner.tickStep(goal.yaw.toDouble(), goal.pitch.toDouble())
+        if (!step.dyaw.isFinite() || !step.dpitch.isFinite()) return aiUnavailable("abcurves NaN")
+        // The planner has no reach-fade of its own (unlike the combat model): it always answers, and
+        // the engine's existing gates (dead zone, switch delay, fade, drift) decide how much is used.
+        aiBlend = 1f
+        aiUnavailableReason = null
+        lastAiNote = "abcurves %.2f°/%.2f°".format(step.dyaw, step.dpitch)
+        return step.dyaw.toFloat() to step.dpitch.toFloat()
+    }
+
     private fun aiUnavailable(reason: String): Pair<Float, Float>? {
         stats.noteFallback(AiStats.fallbackKind(reason))
         if (aiUnavailableReason != reason) lastAiNote = "fallback: $reason"
