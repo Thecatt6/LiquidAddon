@@ -267,6 +267,23 @@ class ContinuousRuntime(
     /** An independent copy of the latest committed absolute position. */
     fun currentXy(): DoubleArray = position.copyOf()
 
+    /**
+     * Reconcile the planner's own position with a rotation that was actually executed — for instance
+     * after the aim engine clamped a step to MaxSpeed or snapped it to the mouse-count lattice, so the
+     * real camera no longer sits exactly where the plan intended. Only where the planner believes it
+     * stands is updated; the causal ring and the clock are untouched, so the next plan continues from
+     * the real rotation while the history still records what was actually executed. Mirrors
+     * [ProDmpAimDriver.syncTo].
+     */
+    fun reconcile(x: Double, y: Double) {
+        require(x.isFinite() && y.isFinite()) { "reconcile position must be finite (in common counts)" }
+        position[0] = x
+        position[1] = y
+    }
+
+    /** The runtime's current causal clock, in microseconds since the last [reset]. */
+    val timeUs: Long get() = nowUs
+
     /** Whether the next emitted point requires a fresh policy decision. */
     fun needsPlan(): Boolean {
         val hasTarget = target != null || (events.isNotEmpty() && events.first().first <= nowUs)
