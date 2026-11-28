@@ -288,6 +288,20 @@ internal interface AimSettings {
      * model that turned out too strong for a server, not as a second throttle.
      */
     val aiStrength: Float
+
+    /**
+     * Full model authority for [Engine.ABCURVES], off by default. When on, the planner's answer is
+     * applied whole: [aiStrength] counts as 100%, and for the model's step the [overshoot] clamp, the
+     * `AiDrift` blend and the [maxSpeed] soft cap are bypassed, so the learned human reach — flick and
+     * overshoot included — drives the camera uncapped. Everything that is *not* a magnitude cap still
+     * applies: target selection, Range/Fov, the engagement gates (bubble, hand-at-rest, fade,
+     * turn-away), `HandCoherence`, the mouse-count lattice and `MousePatternGuard`. The aim still
+     * converges (the planner self-corrects an overshoot); the engine simply no longer caps the
+     * transient. This is the explicit "let the model decide how much to move" mode. Defaults to off,
+     * so the settings classes that do not expose an ABCurves toggle ([AimbotValues], [FireballValues],
+     * [FireballJumpValues]) inherit it unchanged.
+     */
+    val abcurvesFullAuthority: Boolean get() = false
     val pitchAssist: Float
     val aimPoint: AimPoint
     val predict: Float
@@ -492,6 +506,10 @@ internal class AimValues(
      */
     val aiStrengthValue = group.float("AIStrength", 100f, 0f..100f, "%")
     override val aiStrength by aiStrengthValue
+
+    /** Full model authority for [Engine.ABCURVES]; see [AimSettings.abcurvesFullAuthority]. Off by default. */
+    val abcurvesFullAuthorityValue = group.boolean("ABCurvesFullAuthority", false)
+    override val abcurvesFullAuthority by abcurvesFullAuthorityValue
 
     /** Share of the vertical correction, relative to the horizontal one (humans track yaw better). */
     val pitchAssistValue = group.float("PitchAssist", 50f, 0f..100f, "%")
@@ -1716,6 +1734,11 @@ internal class AimassistCore(
         var telemetry: AiStats.Step? = null
         var telemetryCurvePitch = 0f
         var correcting = false
+        // Full model authority (Engine.ABCURVES only): apply the planner's step whole, bypassing the
+        // magnitude caps — the AIStrength scaling, the overshoot clamp, the drift blend and the
+        // MaxSpeed soft cap. Target selection, the engagement gates, the mouse lattice and the guard
+        // are untouched; see [AimSettings.abcurvesFullAuthority].
+        val fullAuth = engine == Engine.ABCURVES && values.abcurvesFullAuthority
 
         if (mode != Mode.FRICTION) {
             val goal = goalRotation(me, target, aim)
@@ -1793,7 +1816,7 @@ internal class AimassistCore(
                 // anything less is a fraction of a hand, a shape no hand makes), [aiCorrection] only
                 // finishes an answer that landed short. Whatever the model gives up because the
                 // situation is outside its training goes back to the curve for this tick.
-                val trust = (aiStrength / 100f) * strengthScale * allowance * aiBlend
+                val trust = (if (fullAuth) 1f else aiStrength / 100f) * strengthScale * allowance * aiBlend
                 val correction = (aiCorrection / 100f) * allowance
                 val curve = (1f - aiBlend) * pull * shape(deltaYaw) * allowance
                 var aiYaw = ai.first * trust + deltaYaw * (correction + curve)
@@ -1808,8 +1831,15 @@ internal class AimassistCore(
                 val past = 1f + overshoot / 100f
                 if (deltaYaw != 0f && aiYaw * deltaYaw < 0f) aiYaw = 0f
                 if (deltaPitch != 0f && aiPitch * deltaPitch < 0f) aiPitch = 0f
-                stepYaw = if (abs(aiYaw) > abs(deltaYaw) * past) deltaYaw * past else aiYaw
-                stepPitch = if (abs(aiPitch) > abs(deltaPitch) * past) deltaPitch * past else aiPitch
+                if (fullAuth) {
+                    // Full model authority: the planner's reach is applied whole, with no overshoot cap.
+                    // The wrong-direction zeroing above still holds, so it never walks away from the goal.
+                    stepYaw = aiYaw
+                    stepPitch = aiPitch
+                } else {
+                    stepYaw = if (abs(aiYaw) > abs(deltaYaw) * past) deltaYaw * past else aiYaw
+                    stepPitch = if (abs(aiPitch) > abs(deltaPitch) * past) deltaPitch * past else aiPitch
+                }
 
                 val curveShare = pull * shape(deltaYaw) * allowance
                 telemetry = AiStats.Step(aiYaw = stepYaw, curveYaw = deltaYaw * curveShare)
@@ -1821,7 +1851,7 @@ internal class AimassistCore(
                 // The window keeps the raw pairs - the telemetry above is recorded before this
                 // blend - so `corr` keeps measuring the model, never the blend of itself.
                 val driftShare = AiDrift.modelShare(stats.windowCorr(), stats.windowFull())
-                if (driftShare < 1f) {
+                if (!fullAuth && driftShare < 1f) {
                     stepYaw = stepYaw * driftShare + deltaYaw * curveShare * (1f - driftShare)
                     stepPitch = stepPitch * driftShare + telemetryCurvePitch * (1f - driftShare)
                 }
@@ -1886,7 +1916,14 @@ internal class AimassistCore(
             maxSpeed * 0.7f,
             pitchStepMax * (0.85f + Random.nextFloat() * 0.15f)
         )
-        applyAim(me, aim, softLimit(stepYaw, yawLimit), softLimit(stepPitch, pitchLimit), target)
+        // Full model authority skips the MaxSpeed soft cap (the physical ±89.5 pitch clamp inside
+        // applyAim and the mouse-count lattice still apply); otherwise the step is soft-limited.
+        applyAim(
+            me, aim,
+            if (fullAuth) stepYaw else softLimit(stepYaw, yawLimit),
+            if (fullAuth) stepPitch else softLimit(stepPitch, pitchLimit),
+            target,
+        )
 
         telemetry?.let { step ->
             stats.noteUsed(
