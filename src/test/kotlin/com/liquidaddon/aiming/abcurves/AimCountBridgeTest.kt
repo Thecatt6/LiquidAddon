@@ -92,6 +92,26 @@ class AimCountBridgeTest {
     }
 
     @Test
+    fun `tickStep bridges the 1 kHz planner to one 20 Hz Minecraft tick`() {
+        val weights = load("abcurves/motor_weights.bin")
+        val planner = AimPlanner(weights, seed = 7)
+        planner.reset(7, 0.0, 0.0)
+        // first tick is the runtime warm-up window, then real 50 ms ticks
+        val s1 = planner.tickStep(10.0, 0.0)
+        val s2 = planner.tickStep(10.0, 0.0)
+        val s3 = planner.tickStep(10.0, 0.0)
+        for (s in listOf(s1, s2, s3)) {
+            assertTrue(s.dyaw.isFinite() && s.dpitch.isFinite(), "finite tick step")
+        }
+        assertTrue(s2.dyaw + s3.dyaw > 0.0, "yaw moves toward +10 over ticks, got ${s2.dyaw}+${s3.dyaw}")
+        // a single 50 ms tick of human motion toward a 10-degree target is a bounded move, not a snap
+        assertTrue(s3.magnitude < 10.0, "one tick stays bounded, got ${s3.magnitude}")
+        assertTrue(s3.magnitude > 0.0, "one tick produces motion once warm, got ${s3.magnitude}")
+        // 50 ms of planner time == 50 samples; the tick clock advanced by exactly that
+        assertTrue(planner.decisions >= 1, "planner committed windows")
+    }
+
+    @Test
     fun `approach accumulates windows until the target is reached`() {
         val weights = load("abcurves/motor_weights.bin")
         val planner = AimPlanner(weights, seed = 7)

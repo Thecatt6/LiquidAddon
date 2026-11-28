@@ -97,6 +97,32 @@ class AimPlanner(
         return result
     }
 
+    /**
+     * One Minecraft tick's worth of aim, as a single angular step in degrees. The planner runs at
+     * 1 kHz (one sample per millisecond) and commits 32 ms windows, while Minecraft ticks at 20 Hz
+     * (~[tickUs] = 50000 us). This advances the runtime by one tick and sums the per-millisecond
+     * displacements it emitted into the single (dyaw, dpitch) degree step the aim engine applies that
+     * tick — the temporal bridge from the planner's 1 kHz human motion to the tick-rate camera. The
+     * engine still clamps it (MaxSpeed/softLimit), snaps it to the mouse lattice (quantizeDelta) and
+     * guards it downstream, so the step here is the *intent*, not the executed rotation.
+     */
+    fun tickStep(
+        targetYawDeg: Double,
+        targetPitchDeg: Double,
+        tickUs: Long = TICK_US,
+        timeUs: Long = runtime.timeUs + tickUs,
+    ): ProDmpAimDriver.AngularStep {
+        val samples = (tickUs / ContinuousRuntime.SAMPLE_US).toInt().coerceAtLeast(1)
+        val steps = nextSteps(targetYawDeg, targetPitchDeg, samples, timeUs)
+        var dyaw = 0.0
+        var dpitch = 0.0
+        for (s in steps) {
+            dyaw += s.dyaw
+            dpitch += s.dpitch
+        }
+        return ProDmpAimDriver.AngularStep(dyaw, dpitch)
+    }
+
     /** Repeatedly plan windows until the aim is within [toleranceDeg] of the target or the budget runs out. */
     fun approach(
         targetYawDeg: Double,
@@ -120,4 +146,9 @@ class AimPlanner(
 
     /** How many commit windows the planner has produced since the last reset. */
     val decisions: Int get() = tracker.planCount
+
+    companion object {
+        /** Minecraft ticks at 20 Hz: one tick is 50 ms = 50000 us of planner time. */
+        const val TICK_US = 50_000L
+    }
 }
