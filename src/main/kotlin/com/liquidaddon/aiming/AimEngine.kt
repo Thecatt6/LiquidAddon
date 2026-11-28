@@ -1530,6 +1530,44 @@ internal class AimassistCore(
         }
     }
 
+    /** Tick of the last self-initiated attack ([autoAttack]); the CPS limiter measures from here. */
+    private var lastAutoAttackTick = Long.MIN_VALUE / 2
+
+    /**
+     * `KillAuraAI`: start the fight by itself — attack the target the scan picked, the moment the aim
+     * has converged on it.
+     *
+     * Everywhere else this engine only aims, or re-sends a click the player already made
+     * ([resolveAttack]); this is the one place it swings on its own. It waits for [aimIsOn] — the
+     * rotation the server has is on the target's hitbox — so an overshooting model step never swings
+     * at empty air: the click lands when the reach comes back onto the body, exactly like a held one.
+     * Range, validity and the alive check are the scan's own. [cps] caps the rate over Minecraft's
+     * 20 ticks a second (never two on the same tick); [swing] is how the arm is shown.
+     *
+     * The attack goes out with [resendingAttack] set, so the attack-sync handler lets through a click
+     * this engine decided to make instead of holding it again.
+     */
+    fun autoAttack(cps: Int, swing: SwingMode) {
+        val me = mc.player ?: return
+        val entity = currentTarget as? LivingEntity ?: return
+        if (!entity.isAlive || entity.isRemoved) return
+        if (me.distanceTo(entity) > range + 1f) return
+        if (!isValidTarget(me, entity)) return
+        if (!aimIsOn(me, entity)) return
+
+        // At most `cps` attacks a second over 20 ticks, and never two on the same tick.
+        val every = if (cps <= 0) 1L else maxOf(1L, 20L / cps.toLong())
+        if (tickCount - lastAutoAttackTick < every) return
+        lastAutoAttackTick = tickCount
+
+        resendingAttack = true
+        try {
+            attackEntity(entity, swing)
+        } finally {
+            resendingAttack = false
+        }
+    }
+
     /**
      * The whole pipeline of the tick: held attacks, target, gates, step, quantize, hand the rotation out.
      */
