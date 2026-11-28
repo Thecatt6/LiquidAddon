@@ -297,9 +297,11 @@ internal interface AimSettings {
      * applies: target selection, Range/Fov, the engagement gates (bubble, hand-at-rest, fade,
      * turn-away), `HandCoherence`, the mouse-count lattice and `MousePatternGuard`. The aim still
      * converges (the planner self-corrects an overshoot); the engine simply no longer caps the
-     * transient. This is the explicit "let the model decide how much to move" mode.
+     * transient. This is the explicit "let the model decide how much to move" mode. Defaults to off,
+     * so the settings classes that do not expose an ABCurves toggle ([AimbotValues], [FireballValues],
+     * [FireballJumpValues]) inherit it unchanged.
      */
-    val abcurvesFullAuthority: Boolean
+    val abcurvesFullAuthority: Boolean get() = false
     val pitchAssist: Float
     val aimPoint: AimPoint
     val predict: Float
