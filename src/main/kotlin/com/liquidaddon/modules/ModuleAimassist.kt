@@ -102,8 +102,9 @@ object ModuleAimassist : ClientModule("Aimassist", Categories.LIQUIDADDON) {
         get() = core.targetTag
 
     override fun onEnabled() {
-        // The two modules are the same engine: letting both write the rotation would double it.
+        // These modules are the same engine: letting two write the rotation would double it.
         if (ModuleAimbotAI.enabled) ModuleAimbotAI.enabled = false
+        if (ModuleKillAuraAI.enabled) ModuleKillAuraAI.enabled = false
         core.onEnable()
         super.onEnabled()
     }

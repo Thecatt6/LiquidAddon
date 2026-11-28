@@ -1,0 +1,175 @@
+package com.liquidaddon.aiming
+
+import net.ccbluex.liquidbounce.config.types.group.ValueGroup
+import net.ccbluex.liquidbounce.utils.block.SwingMode
+
+/**
+ * The settings of `KillAuraAI`: a kill-aura whose aim is the ABCurves model, not a curve.
+ *
+ * The engine is the assist's ([AimassistCore]) and the aiming settings are the aimbot's
+ * ([AimbotValues]) — it picks the target itself ([autoAim]), pulls all the way to it, with no
+ * reaction pause, no fade-in and no idle beat. What makes this a kill-aura and not an aimbot is the
+ * attack section at the bottom: the engine swings on its own ([AimassistCore.autoAttack]) the moment
+ * the aim has converged on the target.
+ *
+ * Two defaults differ from the aimbot, both because the whole point here is to let the model decide:
+ *  - [engine] is [Engine.ABCURVES], the learned human reach, instead of the curve;
+ *  - [abcurvesFullAuthority] is **on**, so the model's answer is applied whole — `AIStrength` counts
+ *    as 100%, and the `Overshoot` clamp, the `AiDrift` blend and the `MaxSpeed` soft cap are lifted
+ *    (see [AimSettings.abcurvesFullAuthority]). The flick overshoots and comes back on its own; the
+ *    attack waits for that return ([AimassistCore.aimIsOn]), so the overshoot never swings at air.
+ *    Turn it off to put the engine's magnitude caps back.
+ *
+ * [aiCorrection] is 0 (the aimbot uses 30): with the model in full authority its answer *is* the
+ * step, and adding a share of the remaining angle on top would only pull it off the human reach it
+ * planned. The mouse-count lattice and the physical pitch clamp still apply — they are the camera's
+ * resolution, not a magnitude cap.
+ */
+internal class KillAuraAIValues(group: ValueGroup) : AimSettings {
+
+    // --- who to aim at -----------------------------------------------------------------------
+
+    /** Reach: only targets closer than this, in blocks, are picked and attacked. */
+    override val range by group.float("Range", 4.2f, 1f..6f, "blocks")
+
+    /** Half-angle is `Fov / 2`: 360 sees all around the player, without needing to look at anybody. */
+    override val fov by group.float("Fov", 360f, 10f..360f, "°")
+
+    override val priority by group.enumChoice("Priority", Priority.FOV)
+    override val throughWalls by group.boolean("ThroughWalls", true)
+    override val antiBot by group.boolean("AntiBot", true)
+    override val minHealth by group.int("MinHealth", 0, 0..20, "HP")
+    override val lockTarget by group.boolean("LockTarget", true)
+    override val switchDelay by group.int("SwitchDelay", 120, 0..2000, "ms")
+
+    // --- how it aims -------------------------------------------------------------------------
+
+    /**
+     * Hard cap of a single tick, in degrees — but only while [abcurvesFullAuthority] is off. In full
+     * authority the model's reach is applied whole and this cap is bypassed.
+     */
+    override val maxSpeed by group.float("AimSpeed", 20f, 1f..40f, "°")
+
+    /** Share of the remaining angle covered per tick. 100 = it lands on the target at once. */
+    override val strength by group.float("Strength", 100f, 10f..100f, "%")
+
+    override val smoothing by group.enumChoice("Smoothing", Smoothing.BEZIER)
+
+    /** The learned human reach (see the `abcurves` package). `Math` and `AI` are still selectable. */
+    override val engine by group.enumChoice("Engine", Engine.ABCURVES)
+    override val aiModel by group.enumChoice("AIModel", AiModel.MODEL_19KC8KP)
+    override val aiInputPoint by group.enumChoice("AIInputPoint", AiInputPoint.EYES)
+    override val aiHand by group.enumChoice("AIHand", AiHandMode.ON)
+
+    /**
+     * Full model authority, on by default: the planner's answer is applied whole, with the engine's
+     * magnitude caps lifted. See [AimSettings.abcurvesFullAuthority] and the class KDoc.
+     */
+    override val abcurvesFullAuthority by group.boolean("ABCurvesFullAuthority", true)
+
+    /** Share of the vertical correction (humans track yaw better than pitch). */
+    override val pitchAssist by group.float("PitchAssist", 70f, 0f..100f, "%")
+
+    override val aimPoint by group.enumChoice("AimPoint", AimPoint.CLOSEST)
+
+    /** Lead the target by its own motion, in ticks. */
+    override val predict by group.float("Predict", 0.15f, 0f..1f)
+    override val predictSize by group.int("PredictSize", 2, 0..10, "ticks")
+
+    // --- how the rotation reaches the server -------------------------------------------------
+
+    /** Only the server sees the aim; the camera stays where the player points it. */
+    override val silent by group.boolean("Silent", true)
+    override val moveFix by group.enumChoice("MoveFix", MoveFix.SILENT)
+    override val frameInterpolation by group.boolean("FrameInterpolation", true)
+
+    /** Snap every step to whole mouse counts and carry the residual: the deltas stay plausible. */
+    override val gcdFix by group.boolean("GcdFix", true)
+    override val gcdDither by group.boolean("GcdDither", false)
+
+    /** Whole mouse counts of noise on every step, so the deltas are not a machine-like sequence. */
+    override val mouseNoise by group.int("MouseNoise", 2, 0..4, "counts")
+
+    /**
+     * How often (in %) the hand lands one count past the goal — bypassed in full authority, where the
+     * model's own overshoot is applied instead of this clamp.
+     */
+    override val overshoot by group.int("Overshoot", 8, 0..30, "%")
+
+    /** Spread of [strength] drawn per target: the speed of the pull is not a constant. */
+    override val strengthSpread by group.int("StrengthSpread", 15, 0..50, "%")
+
+    /** The sequence check of `MousePatternGuard`: a step that would close a short cycle is nudged. */
+    override val patternGuard by group.boolean("PatternGuard", true)
+
+    /** Fixed off: this module picks the target and goes there on its own, so there is no hand to wait for. */
+    override val handOnly get() = false
+
+    /** The model's answer is taken whole. */
+    override val aiStrength get() = 100f
+    override val handThreshold get() = 0f
+    override val handFade get() = 0
+
+    /** A trace of noise on the step, in degrees, so the path is not a perfect curve. */
+    private val jitter by group.float("Jitter", 0.03f, 0f..2f, "°")
+
+    override val debug by group.boolean("Debug", false)
+
+    // --- the attack: what makes this a kill-aura and not an aimbot ---------------------------
+
+    /**
+     * Attacks a second while the aim is on a valid target in range (Minecraft runs 20 ticks a
+     * second, so this is the rate the engine swings at — never two on the same tick). The attack only
+     * fires once [AimassistCore.aimIsOn] says the rotation has converged on the hitbox.
+     */
+    val cps by group.int("CPS", 12, 1..20, "cps")
+
+    /** How the arm is shown on each attack (the same swing modes the other combat modules use). */
+    val swing by group.enumChoice("Swing", SwingMode.DO_NOT_HIDE)
+
+    // --- fixed: the difference between aiming by itself and helping a hand --------------------
+
+    /** Always the aiming mode: the module rotates, it never only damps the cursor. */
+    override val mode get() = Mode.ASSIST
+
+    /** The engine picks the target and pulls at full weight instead of waiting for the crosshair. */
+    override val autoAim get() = true
+
+    override val onlyOnCrosshair get() = false
+    override val turnCheck get() = false
+    override val friction get() = 0f
+
+    /** Close enough to count as on the target; a hair of slack, so it stops instead of humming. */
+    override val deadZone get() = 0.02f
+
+    /** No reaction pause, no ramp-up, no idle beat: it starts the moment the target is picked. */
+    override val reactionDelay get() = 0
+    override val reactionRandom get() = 0
+    override val fadeIn get() = 0
+    override val idleChance get() = 0
+
+    override val jitterYaw get() = jitter
+    override val jitterPitch get() = jitter
+
+    override val aiYawMultiplier get() = 1.5f
+    override val aiPitchMultiplier get() = 1f
+
+    /**
+     * 0, not the aimbot's 30: in full authority the model's answer *is* the step, and a share of the
+     * remaining angle on top would pull it off the human reach it planned (see the class KDoc).
+     */
+    override val aiCorrection get() = 0f
+
+    /**
+     * Always on: the module rotates a lot, so an attack sent before the rotation lands is exactly the
+     * "post rotation" pattern. The click waits for the aim, then goes.
+     */
+    override val attackSync get() = true
+
+    override val pauseOnInventory get() = true
+    override val pauseOnUse get() = false
+    override val chatLog get() = false
+
+    /** No presets: the sliders above are the whole configuration. */
+    override val presetName get() = ""
+}
