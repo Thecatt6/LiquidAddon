@@ -13,7 +13,7 @@ import java.nio.ByteOrder
  *     int32 count
  *     count × { int32 nameLen, utf8 name, int32 ndim, int32[ndim] dims, int32 dtype, raw data }
  *
- * dtype: 0 = float32, 1 = float64, 2 = int32. Arrays are stored row-major (C order), exactly as
+ * dtype: 0 = float32, 1 = float64, 2 = int32, 3 = int64, 4 = bool (uint8). Arrays are row-major (C order), exactly as
  * NumPy writes them, so a `[out, in]` weight matrix is laid out `out` rows of `in` values.
  *
  * The weights themselves are ABCurves' `models/continuous/weights.npz` motor tensors, redistributed
@@ -30,6 +30,8 @@ class AbcurvesWeights private constructor(
     fun f32(name: String): FloatArray = arrays.getValue(name) as FloatArray
     fun f64(name: String): DoubleArray = arrays.getValue(name) as DoubleArray
     fun i32(name: String): IntArray = arrays.getValue(name) as IntArray
+    fun i64(name: String): LongArray = arrays.getValue(name) as LongArray
+    fun bool(name: String): BooleanArray = arrays.getValue(name) as BooleanArray
 
     /** Total number of scalar values across every array (a sanity check on the load). */
     fun valueCount(): Int = arrays.values.sumOf {
@@ -37,6 +39,8 @@ class AbcurvesWeights private constructor(
             is FloatArray -> it.size
             is DoubleArray -> it.size
             is IntArray -> it.size
+            is LongArray -> it.size
+            is BooleanArray -> it.size
             else -> 0
         }
     }
@@ -69,6 +73,8 @@ class AbcurvesWeights private constructor(
                     0 -> FloatArray(n) { bb.float }
                     1 -> DoubleArray(n) { bb.double }
                     2 -> IntArray(n) { bb.int }
+                    3 -> LongArray(n) { bb.long }
+                    4 -> BooleanArray(n) { bb.get().toInt() != 0 }
                     else -> throw IllegalArgumentException("unknown dtype $dtype for $name")
                 }
                 arrays[name] = data
