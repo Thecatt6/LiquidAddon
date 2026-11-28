@@ -26,7 +26,7 @@ class ContinuousEventsTest {
     private val eref = load("abcurves/event_reference.bin")
     private val nref = load("abcurves/events_net_reference.bin")
     private val cref = load("abcurves/c2_reference.bin")
-    private val events = ContinuousEvents(load("abcurves/events_weights.bin"))
+    private val events = ContinuousEvents(load("abcurves/motor_weights.bin"))
 
     private fun maxDiffF(a: FloatArray, b: FloatArray): Float {
         var m = 0f
@@ -51,11 +51,11 @@ class ContinuousEventsTest {
                 val k = "e${s}m$mode"
                 val ef = events.eventFeatures(
                     hist, pos, tgt, avail, valid, mk, cut,
-                    eref.f64("$k.holdAge")[0].toInt(),
+                    eref.f64("$k.holdAge")[0],
                     eref.f64("$k.holdTarget"),
                     eref.f64("$k.holdPosition"),
                     eref.f64("$k.initialError")[0],
-                    eref.f64("$k.innovationAge")[0].toInt(),
+                    eref.f64("$k.innovationAge")[0],
                     mode,
                 )
                 worstRaw = maxOf(worstRaw, maxDiffF(ef.raw, eref.f32("$k.raw")))

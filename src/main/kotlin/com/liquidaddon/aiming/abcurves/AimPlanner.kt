@@ -18,12 +18,12 @@ package com.liquidaddon.aiming.abcurves
  * executes a step (possibly clamped by MaxSpeed or snapped to the mouse lattice), it calls [syncTo]
  * with the real rotation so the planner continues from where the camera actually is.
  *
- * Scope, honestly: this exposes the tracking-mode planner only (see [ContinuousTracker]). Braking to
- * stasis and the hold mode are a later slice, so the planner always produces motion toward the target
- * rather than settling on its own; the engine's existing gates (dead zone, Range, switch delay) still
- * decide when a step is emitted at all. Reaction delay, if wanted, is the engine's existing
- * ReactionDelay/FadeIn — this facade posts the target receipt immediately by default (pass a future
- * [timeUs] to model a delayed sighting).
+ * This drives the *complete* planner (see [ContinuousPlanner]): tracking, the learned C2 brake that
+ * settles the hand to rest, and the hold that waits for a real innovation before resuming — so the aim
+ * accelerates, glides, brakes and holds like a hand rather than tracking forever. The engine's existing
+ * gates (dead zone, Range, switch delay) still decide when a step is emitted at all. Reaction delay, if
+ * wanted, is the engine's existing ReactionDelay/FadeIn — this facade posts the target receipt
+ * immediately by default (pass a future [timeUs] to model a delayed sighting).
  *
  * Provenance/license: ABCurves by Optima Manent, code MIT, datasets CC BY 4.0. The Minecraft degree
  * convention bridge is application-side (see [AimCountBridge]), not ABCurves code.
@@ -42,12 +42,12 @@ class AimPlanner(
     /** The pure angle↔count bridge (yaw↔x, pitch↔-y). */
     val bridge = AimCountBridge()
 
-    private val tracker = ContinuousTracker(weights, seed)
-    private val runtime = ContinuousRuntime(tracker, DoubleArray(2), null, seed)
+    private val planner = ContinuousPlanner(weights, seed)
+    private val runtime = ContinuousRuntime(planner, DoubleArray(2), null, seed)
 
-    /** Restart from a known rotation (degrees) with a fresh stream and cleared selector state. */
+    /** Restart from a known rotation (degrees) with a fresh stream and cleared mode/selector state. */
     fun reset(seed: Long, yawDeg: Double, pitchDeg: Double) {
-        tracker.reset(seed)
+        planner.reset(seed)
         val p = bridge.mcToPlanner(yawDeg, pitchDeg)
         runtime.reset(p, null, seed)
     }
@@ -145,7 +145,10 @@ class AimPlanner(
     }
 
     /** How many commit windows the planner has produced since the last reset. */
-    val decisions: Int get() = tracker.planCount
+    val decisions: Int get() = planner.decisionCount
+
+    /** The planner's current mode (0 tracking, 1 braking, 2 holding, -1 before the first plan). */
+    val mode: Int get() = planner.currentMode
 
     companion object {
         /** Minecraft ticks at 20 Hz: one tick is 50 ms = 50000 us of planner time. */

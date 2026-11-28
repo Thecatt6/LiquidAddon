@@ -84,11 +84,11 @@ class ContinuousEvents(weights: AbcurvesWeights) {
         valid: BooleanArray,
         motionKnown: BooleanArray,
         cutUs: Long,
-        holdAge: Int,
+        holdAge: Double,
         holdTarget: DoubleArray,
         holdPosition: DoubleArray,
         initialError: Double,
-        innovationAge: Int,
+        innovationAge: Double,
         mode: Int,
     ): EventFeatures {
         val n = HISTORY
@@ -165,7 +165,7 @@ class ContinuousEvents(weights: AbcurvesWeights) {
         raw[13] = (knownCount128 / 128.0).toFloat()
         raw[14] = if (latest) 1f else 0f
         raw[15] = (motionKnownSum.toDouble() / n).toFloat()
-        raw[16] = min(holdAge.toDouble(), 4096.0).toFloat()
+        raw[16] = min(holdAge, 4096.0).toFloat()
         raw[17] = norm(doubleArrayOf(goal[0] - holdTarget[0], goal[1] - holdTarget[1])).toFloat()
         raw[18] = norm(doubleArrayOf(position[0] - holdPosition[0], position[1] - holdPosition[1])).toFloat()
         raw[19] = ts8.toFloat()
@@ -203,7 +203,7 @@ class ContinuousEvents(weights: AbcurvesWeights) {
         extra[6] = c1b[0]; extra[7] = c1b[1]
         val v8b = matVec(basis, v8)
         extra[8] = v8b[1]
-        extra[9] = min(2048.0, innovationAge.toDouble()) / 128.0
+        extra[9] = min(2048.0, innovationAge) / 128.0
 
         val context = FloatArray(CONTEXT_DIM)
         for (i in 0 until RAW_DIM) context[i] = asinh(contextRaw[i].toDouble() / SCALES[i]).toFloat()

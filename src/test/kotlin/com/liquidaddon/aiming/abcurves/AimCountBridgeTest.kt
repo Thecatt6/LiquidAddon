@@ -56,29 +56,33 @@ class AimCountBridgeTest {
     }
 
     @Test
-    fun `the aim planner drives the learned tracker and steps toward the target in degrees`() {
+    fun `the aim planner drives the full mode machine toward the target in degrees`() {
         val weights = load("abcurves/motor_weights.bin")
         val planner = AimPlanner(weights, seed = 7)
         planner.reset(7, 0.0, 0.0)
-        // The runtime emits one warm-up window (its initial buffer) before the first learned plan, so
-        // drive two windows: the first is warm-up, the second carries real motion toward the target.
-        val w1 = planner.nextSteps(10.0, 0.0)
-        val w2 = planner.nextSteps(10.0, 0.0)
-        assertTrue(w1.size <= ContinuousDecoder.COMMIT && w2.isNotEmpty(), "windows are within one commit")
+        // The planner starts from a still history (zeros), so _initialize puts it in holding; a distant
+        // target is an innovation, and the resume budget is crossed after a few windows -> tracking ->
+        // (near the goal) braking -> holding. Drive enough windows to see the whole machine.
+        val seenModes = HashSet<Int>()
         var yawSum = 0.0
         var pitchSum = 0.0
-        for (s in w1 + w2) {
-            assertTrue(s.dyaw.isFinite() && s.dpitch.isFinite(), "finite degree deltas")
-            yawSum += s.dyaw
-            pitchSum += s.dpitch
+        repeat(12) {
+            val steps = planner.nextSteps(10.0, 0.0)
+            seenModes.add(planner.mode)
+            for (s in steps) {
+                assertTrue(s.dyaw.isFinite() && s.dpitch.isFinite(), "finite degree deltas")
+                yawSum += s.dyaw
+                pitchSum += s.dpitch
+            }
         }
-        assertTrue(yawSum > 0.0, "yaw should move toward +10, got $yawSum")
-        assertTrue(abs(pitchSum) < abs(yawSum) + 2.0, "pitch stays small for a pure-yaw target, got $pitchSum")
-        assertTrue(planner.decisions >= 1, "tracker should have planned")
+        assertTrue(yawSum > 5.0, "yaw should cover most of the +10 gap, got $yawSum")
+        assertTrue(abs(pitchSum) < abs(yawSum) + 3.0, "pitch stays small for a pure-yaw target, got $pitchSum")
+        assertTrue(seenModes.contains(0), "the machine should reach tracking, saw $seenModes")
+        assertTrue(seenModes.contains(2), "the machine should hold (start and/or settle), saw $seenModes")
         val (posYaw, posPitch) = planner.position()
-        assertTrue(posYaw > 0.0, "planner position advanced in yaw, got $posYaw,$posPitch")
-        // two 32 ms windows of human motion should not wildly overshoot a 10-degree target
-        assertTrue(hypot(posYaw, posPitch) < 40.0, "two windows should stay bounded, got $posYaw,$posPitch")
+        assertTrue(posYaw > 5.0, "planner position advanced toward the target, got $posYaw,$posPitch")
+        // human reach overshoots then corrects; standalone (no engine clamp) it stays in a bounded arc
+        assertTrue(hypot(posYaw, posPitch) < 40.0, "the arc stays bounded, got $posYaw,$posPitch")
     }
 
     @Test
@@ -109,6 +113,23 @@ class AimCountBridgeTest {
         assertTrue(s3.magnitude > 0.0, "one tick produces motion once warm, got ${s3.magnitude}")
         // 50 ms of planner time == 50 samples; the tick clock advanced by exactly that
         assertTrue(planner.decisions >= 1, "planner committed windows")
+    }
+
+    @Test
+    fun `the full planner converges on a fixed target after a human overshoot`() {
+        val planner = AimPlanner(load("abcurves/motor_weights.bin"), seed = 7)
+        planner.reset(7, 0.0, 0.0)
+        var maxYaw = 0.0
+        repeat(40) {
+            planner.nextSteps(10.0, 0.0)
+            val (y, _) = planner.position()
+            maxYaw = maxOf(maxYaw, y)
+        }
+        val (fy, fp) = planner.position()
+        // a hand flicks past then settles: the arc overshoots but the aim ends on the target (exact)
+        assertTrue(abs(fy - 10.0) < 0.5, "converges on the 10 deg target, got yaw=$fy pitch=$fp")
+        assertTrue(maxYaw < 15.0, "the human overshoot stays bounded, peaked at $maxYaw")
+        assertTrue(abs(fp) < 1.0, "pitch stays near zero for a pure-yaw target, got $fp")
     }
 
     @Test
