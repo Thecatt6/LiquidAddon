@@ -2,6 +2,7 @@ package com.liquidaddon.abcurses
 
 import com.liquidaddon.aiming.AbcEngine
 import com.liquidaddon.aiming.AbcSettings
+import kotlin.random.Random
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
@@ -31,12 +32,25 @@ class AbcEngineTest {
         override val abcResyncCounts: Float get() = resync
     }
 
+    private companion object {
+        /** The stream's seed in these tests: fixed, so a run is reproducible. */
+        const val SEED = 7L
+
+        /** One tick of the loop is exactly one millisecond of stream time. */
+        const val MS_NS = 1_000_000L
+    }
+
     /**
-     * Plays the engine the way the client's render loop does — a call every millisecond or so, time
-     * taken from [`System.nanoTime`] inside the engine — and returns the final camera yaw.
+     * Plays the engine the way the client's render loop does — a call every millisecond — and
+     * returns the final camera yaw.
      *
-     * The engine samples the plan on wall clock, so this test can only check *behaviour*; the exact
-     * numbers belong to `AbcParityTest`, which drives the runtime directly.
+     * The clock is **virtual** and the seed **fixed**: the engine reads time only through the
+     * `nowNs` it was given, so `millis` means exactly `millis` ticks of exactly one millisecond
+     * each, on any machine, under any load. It used to busy-wait on [`System.nanoTime`] with a
+     * `Thread.sleep(1)` per tick, which made the number of ticks — and so every assertion about
+     * where the aim ended up — depend on how busy the CI runner was, and spent about six seconds
+     * of the build sleeping. The exact numbers still belong to `AbcParityTest`, which drives the
+     * runtime directly; this checks the contract around it.
      */
     private fun play(
         cameraYaw: Double,
@@ -46,7 +60,7 @@ class AbcEngineTest {
         hand: (Double) -> Double = { 0.0 },
     ): Double = playWith(cameraYaw, goalYaw, millis, knobs, hand).first
 
-    /** [play], plus how many ticks the loop actually got through. */
+    /** [play], plus how many ticks the loop ran — exactly [millis], now that the clock is virtual. */
     private fun playWith(
         cameraYaw: Double,
         goalYaw: Double,
@@ -54,13 +68,14 @@ class AbcEngineTest {
         knobs: Knobs = Knobs(),
         hand: (Double) -> Double = { 0.0 },
     ): Pair<Double, Int> {
-        val engine = AbcEngine { knobs }
+        var nowNs = 0L
+        val engine = AbcEngine({ knobs }, { nowNs }, Random(SEED))
         engine.begin(cameraYaw, 0.0)
         var yaw = cameraYaw
         var ticks = 0
-        val started = System.nanoTime()
-        while ((System.nanoTime() - started) / 1_000_000 < millis) {
+        while (ticks < millis) {
             ticks++
+            nowNs += MS_NS
             val step = engine.step(yaw, 0.0, goalYaw, 0.0)
             if (step != null) {
                 assertTrue(step.first.isFinite() && step.second.isFinite(), "a step must be a number")
@@ -71,7 +86,6 @@ class AbcEngineTest {
                 yaw += step.first
             }
             yaw += hand(yaw)
-            Thread.sleep(1)
         }
         return yaw to ticks
     }
@@ -137,12 +151,14 @@ class AbcEngineTest {
 
     @Test
     fun `status counts decisions once the stream is running`() {
-        val engine = AbcEngine { Knobs() }
+        var nowNs = 0L
+        val engine = AbcEngine({ Knobs() }, { nowNs }, Random(SEED))
         engine.begin(0.0, 0.0)
-        val started = System.nanoTime()
-        while ((System.nanoTime() - started) / 1_000_000 < 400) {
+        // 400 ms of stream time is twelve 32 ms commitment windows: the planner has decided several
+        // times over, on any machine, without the test sleeping for any of it.
+        repeat(400) {
+            nowNs += MS_NS
             engine.step(0.0, 0.0, 8.0, 0.0)
-            Thread.sleep(1)
         }
         assertTrue(engine.isReady, "the bundled archive must load: ${engine.status}")
         assertTrue(engine.decisionCount > 0, "the planner decided: ${engine.status}")
@@ -151,12 +167,12 @@ class AbcEngineTest {
 
     @Test
     fun `a reset forgets the session`() {
-        val engine = AbcEngine { Knobs() }
+        var nowNs = 0L
+        val engine = AbcEngine({ Knobs() }, { nowNs }, Random(SEED))
         engine.begin(0.0, 0.0)
-        val started = System.nanoTime()
-        while ((System.nanoTime() - started) / 1_000_000 < 300) {
+        repeat(300) {
+            nowNs += MS_NS
             engine.step(0.0, 0.0, 8.0, 0.0)
-            Thread.sleep(1)
         }
         engine.reset()
         assertEquals(0L, engine.decisionCount)
