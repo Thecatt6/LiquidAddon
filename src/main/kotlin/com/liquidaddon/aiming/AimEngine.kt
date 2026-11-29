@@ -173,7 +173,29 @@ enum class Engine(override val tag: String) : Tagged {
      * trained on recorded hand motion) drives the step instead of the curve or the combat model.
      * Tracking mode only; see [AimassistCore.abcurvesStep] and the `abcurves` package.
      */
-    ABCURVES("ABCurves")
+    ABCURVES("ABCurves"),
+
+    /**
+     * A second, **independent** port of the same ABCurves planner — the one from PR #77, in the
+     * `abcurses` package, driven through [AimassistCore.abcStep]. Same model, same substance: a GRU
+     * motor choosing among sixteen candidate ProDMP trajectories, a coherence selector scoring them
+     * against the previous plan, and the event heads that decide when to brake and when to hold still.
+     *
+     * What differs is the shape of the port, and it is worth having both selectable so they can be
+     * compared in game:
+     *  - it runs on a tensor runtime of its own ([com.liquidaddon.abcurses.Tensor]) and reads the
+     *    upstream `weights.npz` archive, verified against its **sha256**;
+     *  - it is validated **end to end** against a reference stream (`abcurses/reference.json`, worst
+     *    deviation in count fractions) where [ABCURVES] is validated **layer by layer** against the
+     *    Python and ONNX originals;
+     *  - when the camera drifts more than `ABCResync` mouse counts from where the stream believes it
+     *    is, it **rebases** the plan on the camera and keeps going, where [ABCURVES] restarts the
+     *    reach on a target switch;
+     *  - it deliberately does **not** restart when the target changes: a movement survives the
+     *    crosshair moving from one body to the next, and the new target is just a new point on the
+     *    same path.
+     */
+    ABCB("ABCurves B")
 }
 
 /**
@@ -302,6 +324,29 @@ internal interface AimSettings {
      * [FireballJumpValues]) inherit it unchanged.
      */
     val abcurvesFullAuthority: Boolean get() = false
+
+    /**
+     * How much of the ABCurves-B plan is taken, in percent ([Engine.ABCB]).
+     *
+     * `100` is the model's movement whole — the shape it was trained to produce, and the only value
+     * at which the path keeps its acceleration, its brake and its settle. Lower values take a
+     * fraction of a hand's movement, which is a shape no hand produces: the slider exists for a model
+     * that turned out too strong for a server, not as a second throttle. [abcurvesFullAuthority]
+     * counts as `100` here too. Defaults to 100 so the settings classes that do not expose it
+     * ([AimbotValues], [FireballValues], [FireballJumpValues]) inherit it unchanged.
+     */
+    val abcStrength: Float get() = 100f
+
+    /**
+     * How far the camera may be from where the ABCurves-B stream believes it is, in mouse counts,
+     * before the stream continues from the camera instead of from its own plan ([Engine.ABCB]).
+     *
+     * The number this engine turns on: too small and every hand movement restarts the plan, so the
+     * stream never reaches the brake — the half of the movement it is best at; too large and it keeps
+     * pulling the view back towards a goal the player has already left. Sixteen counts is about a
+     * third of a degree at the default sensitivity: a hand's jitter, not a turn.
+     */
+    val abcResyncCounts: Float get() = 16f
     val pitchAssist: Float
     val aimPoint: AimPoint
     val predict: Float
@@ -510,6 +555,14 @@ internal class AimValues(
     /** Full model authority for [Engine.ABCURVES]; see [AimSettings.abcurvesFullAuthority]. Off by default. */
     val abcurvesFullAuthorityValue = group.boolean("ABCurvesFullAuthority", false)
     override val abcurvesFullAuthority by abcurvesFullAuthorityValue
+
+    /** How much of the ABCurves-B plan is taken; see [AimSettings.abcStrength]. */
+    val abcStrengthValue = group.float("ABCStrength", 100f, 0f..100f, "%")
+    override val abcStrength by abcStrengthValue
+
+    /** Camera drift, in mouse counts, that rebases the ABCurves-B stream; see [AimSettings.abcResyncCounts]. */
+    val abcResyncValue = group.float("ABCResync", 16f, 1f..64f, "counts")
+    override val abcResyncCounts by abcResyncValue
 
     /** Share of the vertical correction, relative to the horizontal one (humans track yaw better). */
     val pitchAssistValue = group.float("PitchAssist", 50f, 0f..100f, "%")
@@ -1174,6 +1227,27 @@ internal class AimassistCore(
     private var abcurvesTarget: Entity? = null
 
     /**
+     * The second, independent port of the same ABCurves planner (the one from PR #77, in the
+     * `abcurses` package): a tensor runtime of its own over a `weights.npz` archive that is verified
+     * against its sha256. Built on first use rather than eagerly — the archive is 838 kB and a module
+     * that never selects [Engine.ABCB] should not pay to parse it. See [abcStep].
+     */
+    private var abcEngine: AbcEngine? = null
+
+    /**
+     * The four values the ABCurves-B stream reads (see [AbcSettings]). An adapter and not [values]
+     * itself, so the stream stays free of everything else the module does — and so full model
+     * authority reaches it the same way it reaches [Engine.ABCURVES]: the plan is taken whole.
+     */
+    private val abcSettings = object : AbcSettings {
+        override val maxSpeed get() = values.maxSpeed
+        override val pitchAssist get() = values.pitchAssist
+        override val abcStrength get() =
+            if (values.abcurvesFullAuthority) 100f else values.abcStrength
+        override val abcResyncCounts get() = values.abcResyncCounts
+    }
+
+    /**
      * The camera as it was at the end of the previous tick, and what the module itself added to it
      * on that tick. Their difference is the player's own turn: the only input the assist must never
      * fight, and the only one friction may damp.
@@ -1334,6 +1408,9 @@ internal class AimassistCore(
         lastSent = null
         previousAim = null
         abcurvesTarget = null
+        // A fresh engagement starts a fresh stream. `?.` on purpose: a module that never selected
+        // Engine.ABCB must not pay to build the engine, let alone to parse its 838 kB archive.
+        abcEngine?.reset()
         lastSwitch = 0L
         reactionUntil = 0L
         onset.begin(0L, 0, 0f)
@@ -1408,6 +1485,9 @@ internal class AimassistCore(
         drawnPitch = 0f
         pendingAttack = null
         resendingAttack = false
+        // The stream forgets the session and its counters when the module is disabled, as its own
+        // contract asks; the weights stay parsed, so re-enabling does not read the archive again.
+        abcEngine?.reset()
     }
 
     private fun rememberCamera() {
@@ -1782,11 +1862,13 @@ internal class AimassistCore(
         var telemetry: AiStats.Step? = null
         var telemetryCurvePitch = 0f
         var correcting = false
-        // Full model authority (Engine.ABCURVES only): apply the planner's step whole, bypassing the
+        // Full model authority (either ABCurves port): apply the planner's step whole, bypassing the
         // magnitude caps — the AIStrength scaling, the overshoot clamp, the drift blend and the
         // MaxSpeed soft cap. Target selection, the engagement gates, the mouse lattice and the guard
-        // are untouched; see [AimSettings.abcurvesFullAuthority].
-        val fullAuth = engine == Engine.ABCURVES && values.abcurvesFullAuthority
+        // are untouched; see [AimSettings.abcurvesFullAuthority]. For [Engine.ABCB] it also reaches
+        // the stream itself, through [abcSettings]: `abcStrength` counts as 100 there too.
+        val fullAuth = (engine == Engine.ABCURVES || engine == Engine.ABCB) &&
+                values.abcurvesFullAuthority
 
         if (mode != Mode.FRICTION) {
             val goal = goalRotation(me, target, aim)
@@ -1855,6 +1937,7 @@ internal class AimassistCore(
             val ai = when (engine) {
                 Engine.AI -> aiStep(me, aim, goal, target)
                 Engine.ABCURVES -> abcurvesStep(me, aim, goal, target)
+                Engine.ABCB -> abcStep(me, aim, goal, target)
                 else -> null
             }
 
@@ -2715,6 +2798,48 @@ internal class AimassistCore(
         aiUnavailableReason = null
         lastAiNote = "abcurves %.2f°/%.2f°".format(step.dyaw, step.dpitch)
         return step.dyaw.toFloat() to step.dpitch.toFloat()
+    }
+
+    /**
+     * The step of the second, independent ABCurves port ([Engine.ABCB]), or `null` to hand the tick
+     * back to the curve — the same contract [abcurvesStep] has, so the two are interchangeable from
+     * one tick to the next and everything around them (the gates, the lattice, the hand on top) is
+     * untouched.
+     *
+     * The stream is **not** restarted when the target changes: that is this port's own design, a
+     * planner's value being that its movement survives the crosshair moving from one body to the
+     * next, so a new target is simply a new point on the same path. What does restart it is a fresh
+     * engagement ([onEnable]); and while the camera is more than [AimSettings.abcResyncCounts] counts
+     * from where the stream believes it is, the stream rebases itself on the camera, so a hand that
+     * took over is not fought.
+     *
+     * [AbcEngine.step] answers `null` on the tick that starts it — a plan made this tick has nothing
+     * to say about this tick — and whenever the archive is missing or a goal cannot be represented.
+     * Both fall back to the curve through [aiUnavailable], with the reason in the debug line and in
+     * `/liquidaddon ai` rather than guessed from a crosshair that does not move.
+     */
+    @Suppress("UNUSED_PARAMETER")
+    private fun abcStep(
+        me: LocalPlayer,
+        aim: Rotation,
+        goal: Rotation,
+        target: Entity?
+    ): Pair<Float, Float>? {
+        val abc = abcEngine ?: AbcEngine { abcSettings }.also { abcEngine = it }
+        // Yaw is handed over raw and unwrapped by the stream itself, onto a running total that never
+        // wraps, so a target that crossed north is not planned as a 360° turn the other way.
+        val step = abc.step(
+            aim.yaw.toDouble(), aim.pitch.toDouble(),
+            goal.yaw.toDouble(), goal.pitch.toDouble(),
+        ) ?: return aiUnavailable(abc.unavailableReason() ?: abc.note)
+        if (!step.first.isFinite() || !step.second.isFinite()) return aiUnavailable("abc NaN")
+
+        // The stream answers with a movement, not a fraction: it is taken whole, and whatever it
+        // gives up because a goal is outside what it can represent goes back to the curve this tick.
+        aiBlend = 1f
+        aiUnavailableReason = null
+        lastAiNote = abc.status
+        return step
     }
 
     private fun aiUnavailable(reason: String): Pair<Float, Float>? {
