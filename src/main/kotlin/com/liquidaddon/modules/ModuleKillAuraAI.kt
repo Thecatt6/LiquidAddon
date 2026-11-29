@@ -3,6 +3,8 @@ package com.liquidaddon.modules
 import com.liquidaddon.Categories
 import com.liquidaddon.aiming.AimassistCore
 import com.liquidaddon.aiming.KillAuraAIValues
+import com.liquidaddon.modules.killauraai.KillAuraAIClicker
+import com.liquidaddon.modules.killauraai.KillAuraAIRange
 import net.ccbluex.liquidbounce.event.events.AttackEntityEvent
 import net.ccbluex.liquidbounce.event.events.GameRenderEvent
 import net.ccbluex.liquidbounce.event.events.GameTickEvent
@@ -26,11 +28,20 @@ import net.ccbluex.liquidbounce.utils.render.TargetRenderer
  * model's answer whole, with the engine's magnitude caps (`AIStrength`, `Overshoot`, `AiDrift`,
  * `MaxSpeed`) lifted. The flick overshoots and comes back; the attack waits for that return.
  *
- * How it attacks is [AimassistCore.autoAttack], called every tick after the aim: the moment the
- * rotation the server has is on the target's hitbox ([AimassistCore.aimIsOn]), within `Range` and a
- * valid target, the engine swings — at most `CPS` times a second, never twice on the same tick. The
- * click is synchronised with the rotation (held until the aim is on the entity, then sent), so it
+ * How it attacks is split the way the base KillAura splits it. The engine answers *who* is attackable
+ * ([AimassistCore.attackableTarget] — the rotation the server has has converged on the hitbox, inside
+ * `interactionRange`, a valid target), LiquidBounce's own click scheduler answers *when*
+ * ([KillAuraAIClicker]: the base `Clicker` class bound to this module, with its human CPS spread, its
+ * item cooldown and Minecraft's miss cooldown after a whiff), and the engine swings
+ * ([AimassistCore.swing]). Waiting for the aim to converge is what makes an unlimited, overshooting
+ * model safe to attack with — during the overshoot nothing is attackable, so nothing swings at air.
+ * The click is synchronised with the rotation (held until the aim is on the entity, then sent), so it
  * never lands as the attack-then-snap pattern Vulcan calls `Killaura (Post)`.
+ *
+ * The reach is split too ([KillAuraAIRange], the base `RangeValueGroup`): `scanRange` is how far a
+ * target is *seen* — and is what the aim engine scans with, re-drawn every tick — while
+ * `interactionRange` is how far a hit actually *lands*, the player's own interaction-range attribute
+ * plus the configured increase.
  *
  * The blue circle under the current target is LiquidBounce's own [TargetRenderer] (the one KillAura
  * draws), configured in the `TargetRendering` group.
@@ -40,11 +51,25 @@ import net.ccbluex.liquidbounce.utils.render.TargetRenderer
  */
 object ModuleKillAuraAI : ClientModule("KillAuraAI", Categories.LIQUIDADDON) {
 
-    /** The kill-aura's own settings (see [KillAuraAIValues]): the aimbot's aim, plus the attack. */
-    private val values = KillAuraAIValues(this)
+    /**
+     * The kill-aura's own settings (see [KillAuraAIValues]): the aimbot's aim, plus the attack. Its
+     * scan reach is drawn per tick from [range], so "how far a target is seen" and "how far a hit
+     * lands" stay split the way the base KillAura splits them.
+     */
+    private val values = KillAuraAIValues(this) { KillAuraAIRange.scanRange }
 
     /** The engine the Aimassist runs, told to aim on its own through [KillAuraAIValues.autoAim]. */
     private val core = AimassistCore(this, values)
+
+    /**
+     * The click scheduler: LiquidBounce's own `Clicker` — the class the base KillAura's scheduler is
+     * built on — bound to this module. It owns the *rate* (`Technique`, `CPS`, `MaxPerTick`, the item
+     * cooldown, Minecraft's miss cooldown after a whiff) and ticks itself while this module is on.
+     */
+    private val clicker = tree(KillAuraAIClicker)
+
+    /** The range group: [KillAuraAIRange.interactionRange] is how far a hit lands, `scanRange` how far a target is seen. */
+    private val range = tree(KillAuraAIRange)
 
     /**
      * The circle under the target, exactly what KillAura and Aimassist draw: LiquidBounce's own
@@ -61,12 +86,18 @@ object ModuleKillAuraAI : ClientModule("KillAuraAI", Categories.LIQUIDADDON) {
     @Suppress("unused")
     private val attackHandler = handler<AttackEntityEvent> { core.onAttack(it) }
 
-    /** The tick: pick the target, aim at it with the model, hand the rotation out — then swing. */
+    /** The tick: re-draw the scan range, aim at the target with the model, then let the scheduler swing. */
     @Suppress("unused")
     private val tickHandler = handler<GameTickEvent> {
+        KillAuraAIRange.update()
         core.tick()
-        // The kill-aura part: attack the target the aim has converged on, at the configured rate.
-        core.autoAttack(values.cps, values.swing)
+
+        // The kill-aura part. *Who* is attackable is the engine's answer — the rotation the server has
+        // has converged on the hitbox, inside the interaction range, a valid target — and *when* to
+        // swing is the scheduler's, so an overshooting flick simply waits for its return.
+        if (!clicker.isClickTick) return@handler
+        val target = core.attackableTarget(range.interactionRange) ?: return@handler
+        clicker.click { core.swing(target, values.swing) }
     }
 
     /** Frame interpolation: the tick's step drawn slice by slice. */

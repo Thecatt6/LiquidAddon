@@ -9,28 +9,41 @@ import net.ccbluex.liquidbounce.utils.block.SwingMode
  * The engine is the assist's ([AimassistCore]) and the aiming settings are the aimbot's
  * ([AimbotValues]) — it picks the target itself ([autoAim]), pulls all the way to it, with no
  * reaction pause, no fade-in and no idle beat. What makes this a kill-aura and not an aimbot is the
- * attack section at the bottom: the engine swings on its own ([AimassistCore.autoAttack]) the moment
- * the aim has converged on the target.
+ * attack section at the bottom: the engine swings on its own ([AimassistCore.swing]) at whatever
+ * [AimassistCore.attackableTarget] says is attackable — the moment the aim has converged on it, at
+ * the rate the module's click scheduler asks for.
  *
  * Two defaults differ from the aimbot, both because the whole point here is to let the model decide:
  *  - [engine] is [Engine.ABCURVES], the learned human reach, instead of the curve;
  *  - [abcurvesFullAuthority] is **on**, so the model's answer is applied whole — `AIStrength` counts
  *    as 100%, and the `Overshoot` clamp, the `AiDrift` blend and the `MaxSpeed` soft cap are lifted
  *    (see [AimSettings.abcurvesFullAuthority]). The flick overshoots and comes back on its own; the
- *    attack waits for that return ([AimassistCore.aimIsOn]), so the overshoot never swings at air.
- *    Turn it off to put the engine's magnitude caps back.
+ *    attack waits for that return ([AimassistCore.attackableTarget]), so the overshoot never swings
+ *    at air. Turn it off to put the engine's magnitude caps back.
  *
  * [aiCorrection] is 0 (the aimbot uses 30): with the model in full authority its answer *is* the
  * step, and adding a share of the remaining angle on top would only pull it off the human reach it
  * planned. The mouse-count lattice and the physical pitch clamp still apply — they are the camera's
  * resolution, not a magnitude cap.
+ *
+ * [range] is not a slider here: the scan reach comes from the KillAura-style range group
+ * (`KillAuraAIRange`, LiquidBounce's own `RangeValueGroup`), which is what splits "how far a target
+ * is seen" from "how far a hit lands" the way the base KillAura does.
  */
-internal class KillAuraAIValues(group: ValueGroup) : AimSettings {
+internal class KillAuraAIValues(
+    group: ValueGroup,
+    /** How far the scan looks, drawn per tick from the KillAura-style range group. */
+    private val scanRange: () -> Float,
+) : AimSettings {
 
     // --- who to aim at -----------------------------------------------------------------------
 
-    /** Reach: only targets closer than this, in blocks, are picked and attacked. */
-    override val range by group.float("Range", 4.2f, 1f..6f, "blocks")
+    /**
+     * The scan reach: the range group's [scanRange] — the wider interaction range plus a randomised
+     * extra, re-drawn every tick. Hitting is narrower than this (the owner's `interactionRange`),
+     * which is what lets a target be tracked before it can be reached.
+     */
+    override val range get() = scanRange()
 
     /** Half-angle is `Fov / 2`: 360 sees all around the player, without needing to look at anybody. */
     override val fov by group.float("Fov", 360f, 10f..360f, "°")
@@ -118,13 +131,14 @@ internal class KillAuraAIValues(group: ValueGroup) : AimSettings {
     // --- the attack: what makes this a kill-aura and not an aimbot ---------------------------
 
     /**
-     * Attacks a second while the aim is on a valid target in range (Minecraft runs 20 ticks a
-     * second, so this is the rate the engine swings at — never two on the same tick). The attack only
-     * fires once [AimassistCore.aimIsOn] says the rotation has converged on the hitbox.
+     * How the arm is shown on each attack (the same swing modes the other combat modules use).
+     *
+     * The *rate* is not here on purpose: it belongs to `KillAuraAIClicker`, LiquidBounce's own
+     * `Clicker` — the base KillAura's scheduler, with its `Technique` (human or constant CPS spread),
+     * its `CPS` range, `MaxPerTick`, the item cooldown and Minecraft's miss cooldown after a whiff.
+     * The engine only answers *who* is attackable now ([AimassistCore.attackableTarget]) and swings
+     * when the scheduler says so ([AimassistCore.swing]).
      */
-    val cps by group.int("CPS", 12, 1..20, "cps")
-
-    /** How the arm is shown on each attack (the same swing modes the other combat modules use). */
     val swing by group.enumChoice("Swing", SwingMode.DO_NOT_HIDE)
 
     // --- fixed: the difference between aiming by itself and helping a hand --------------------
