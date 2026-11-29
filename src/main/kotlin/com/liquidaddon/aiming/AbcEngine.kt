@@ -49,7 +49,22 @@ import kotlin.random.Random
  * back to the curve, and the reason is visible in `/liquidaddon ai` and the `Debug` line rather than
  * guessed from a crosshair that does not move.
  */
-internal class AbcEngine(private val settings: () -> AbcSettings?) {
+internal class AbcEngine(
+    private val settings: () -> AbcSettings?,
+    /**
+     * The stream's clock, in nanoseconds. The wall clock in the client ([System.nanoTime]); a counter
+     * a test advances itself, so a run is reproducible instead of depending on how loaded the machine
+     * is. Everything the stream does with time reads this and nothing else — when a target receipt
+     * lands, and how many of the plan's 1 kHz samples a tick consumes.
+     */
+    private val nowNs: () -> Long = System::nanoTime,
+    /**
+     * Where the stream's seed comes from. Unseeded in the client, so two engagements never replay the
+     * same stochastic resume; fixed in the tests, so an assertion is about the port and not about one
+     * draw of it.
+     */
+    private val random: Random = Random,
+) {
 
     /** What the engine is doing, for the debug line and the telemetry. */
     enum class State { OFF, LOADING, READY, FAILED }
@@ -157,8 +172,8 @@ internal class AbcEngine(private val settings: () -> AbcSettings?) {
         lastRawYaw = yaw
         val originX = PhysicalKernels.degreesToCounts(yaw)
         val originY = PhysicalKernels.degreesToCounts(-pitch)
-        runtime = AbcRuntime(w, System.nanoTime() xor Random.nextLong(), originX, originY)
-        startedAtNs = System.nanoTime()
+        runtime = AbcRuntime(w, nowNs() xor random.nextLong(), originX, originY)
+        startedAtNs = nowNs()
         lastAdvanceNs = startedAtNs
         remainderMs = 0.0
         lastReceiptUs = -1L
@@ -243,7 +258,7 @@ internal class AbcEngine(private val settings: () -> AbcSettings?) {
         )
         val targetY = PhysicalKernels.degreesToCounts(-goalPitch)
 
-        val now = System.nanoTime()
+        val now = nowNs()
         var us = (now - startedAtNs) / 1_000L
         if (us <= lastReceiptUs) {
             // A receipt has to be strictly monotonic: two ticks inside one millisecond are separated

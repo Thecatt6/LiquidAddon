@@ -2825,7 +2825,7 @@ internal class AimassistCore(
         goal: Rotation,
         target: Entity?
     ): Pair<Float, Float>? {
-        val abc = abcEngine ?: AbcEngine { abcSettings }.also { abcEngine = it }
+        val abc = abcEngine ?: AbcEngine({ abcSettings }).also { abcEngine = it }
         // Yaw is handed over raw and unwrapped by the stream itself, onto a running total that never
         // wraps, so a target that crossed north is not planned as a 360° turn the other way.
         val step = abc.step(
