@@ -144,7 +144,7 @@ class AbcEngineTest {
     fun `an engine that cannot load reports itself as missing`() {
         // Nothing is promised about *which* failure this is (the archive is bundled in the jar and
         // found through the class loader), only that a broken engine is a reason and not a step.
-        val engine = AbcEngine { null }
+        val engine = AbcEngine({ null })
         assertEquals(null, engine.step(0.0, 0.0, 10.0, 0.0), "no settings, no stream")
         assertTrue(engine.status.startsWith("abc "), "status: ${engine.status}")
     }
