@@ -1530,39 +1530,49 @@ internal class AimassistCore(
         }
     }
 
-    /** Tick of the last self-initiated attack ([autoAttack]); the CPS limiter measures from here. */
-    private var lastAutoAttackTick = Long.MIN_VALUE / 2
-
     /**
-     * `KillAuraAI`: start the fight by itself — attack the target the scan picked, the moment the aim
-     * has converged on it.
+     * `KillAuraAI`: the target this engine would attack *right now*, or `null`.
      *
      * Everywhere else this engine only aims, or re-sends a click the player already made
-     * ([resolveAttack]); this is the one place it swings on its own. It waits for [aimIsOn] — the
-     * rotation the server has is on the target's hitbox — so an overshooting model step never swings
-     * at empty air: the click lands when the reach comes back onto the body, exactly like a held one.
-     * Range, validity and the alive check are the scan's own. [cps] caps the rate over Minecraft's
-     * 20 ticks a second (never two on the same tick); [swing] is how the arm is shown.
+     * ([resolveAttack]); these two methods are what let a module start the fight by itself. The split
+     * is deliberate — *who* is attackable is the engine's business, *when* to swing is the owner's:
+     * the owner drives the rate with its own click scheduler (LiquidBounce's `Clicker`, with its
+     * human CPS spread, its item cooldown and Minecraft's miss cooldown), which the engine knows
+     * nothing about.
+     *
+     * The gate is [aimIsOn]: the rotation the server has must already be on the target's hitbox. That
+     * is what makes an overshooting model safe to attack with — a flick in full authority goes past
+     * the body and comes back, and this returns `null` for as long as it is past, so the swing lands
+     * on the return instead of on empty air. (The base KillAura gates on a raytrace from its own
+     * rotation for the same reason; this is the angle-based equivalent, with the hitbox slack the
+     * engine already uses to hold a click.) [maxRange] is the owner's *interaction* range — the
+     * distance a hit lands at, which is narrower than the range the scan looks through.
+     */
+    fun attackableTarget(maxRange: Float): LivingEntity? {
+        val me = mc.player ?: return null
+        val entity = currentTarget as? LivingEntity ?: return null
+        if (!entity.isAlive || entity.isRemoved) return null
+        if (me.distanceTo(entity) > maxRange) return null
+        if (!isValidTarget(me, entity)) return null
+        if (!aimIsOn(me, entity)) return null
+        return entity
+    }
+
+    /**
+     * `KillAuraAI`: swing at [entity] — the one place this engine attacks on its own. Returns whether
+     * the attack went out, which is what a click scheduler needs to know to count the press.
      *
      * The attack goes out with [resendingAttack] set, so the attack-sync handler lets through a click
-     * this engine decided to make instead of holding it again.
+     * this engine decided to make instead of holding it for an aim that is already there.
      */
-    fun autoAttack(cps: Int, swing: SwingMode) {
-        val me = mc.player ?: return
-        val entity = currentTarget as? LivingEntity ?: return
-        if (!entity.isAlive || entity.isRemoved) return
-        if (me.distanceTo(entity) > range + 1f) return
-        if (!isValidTarget(me, entity)) return
-        if (!aimIsOn(me, entity)) return
-
-        // At most `cps` attacks a second over 20 ticks, and never two on the same tick.
-        val every = if (cps <= 0) 1L else maxOf(1L, 20L / cps.toLong())
-        if (tickCount - lastAutoAttackTick < every) return
-        lastAutoAttackTick = tickCount
+    fun swing(entity: LivingEntity, mode: SwingMode): Boolean {
+        val me = mc.player ?: return false
+        if (!entity.isAlive || entity.isRemoved) return false
+        if (!isValidTarget(me, entity)) return false
 
         resendingAttack = true
-        try {
-            attackEntity(entity, swing)
+        return try {
+            attackEntity(entity, mode)
         } finally {
             resendingAttack = false
         }
