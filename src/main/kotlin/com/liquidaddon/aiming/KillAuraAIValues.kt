@@ -80,6 +80,14 @@ internal class KillAuraAIValues(
      */
     override val abcurvesFullAuthority by group.boolean("ABCurvesFullAuthority", true)
 
+    /**
+     * Camera drift, in mouse counts, at which the `ABCurves B` stream rebases itself on the camera
+     * instead of pulling the view back towards a plan the player has already left. Read only by
+     * [Engine.ABCB]; `ABCStrength` is deliberately not exposed here, because full authority already
+     * takes that plan whole (see [AimSettings.abcStrength]).
+     */
+    override val abcResyncCounts by group.float("ABCResync", 16f, 1f..64f, "counts")
+
     /** Share of the vertical correction (humans track yaw better than pitch). */
     override val pitchAssist by group.float("PitchAssist", 70f, 0f..100f, "%")
 
