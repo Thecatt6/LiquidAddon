@@ -21,6 +21,15 @@ import net.ccbluex.liquidbounce.utils.block.SwingMode
  *    attack waits for that return ([AimassistCore.attackableTarget]), so the overshoot never swings
  *    at air. Turn it off to put the engine's magnitude caps back.
  *
+ * **Who it aims at** is narrower than a kill-aura's usual defaults, on purpose: a target picked too
+ * liberally is the failure that *looks* like a broken aim, because the module then rotates towards
+ * somebody the player cannot see, cannot reach, or does not even have in front of them. So [fov] is
+ * 180 (the half-space in front, nothing at the player's back), [throughWalls] is off (the scan skips
+ * its line-of-sight filter when that is on, which means aiming at enemies behind walls), and the
+ * scan reaches only a hair past the attack range — `KillAuraAIRange`'s `ScanRangeIncrease` — so the
+ * module does not lock onto somebody it can never hit. [silent] is off too, so the camera goes where
+ * the module is aiming and its choice of target is something the player can see rather than infer.
+ *
  * [aiCorrection] is 0 (the aimbot uses 30): with the model in full authority its answer *is* the
  * step, and adding a share of the remaining angle on top would only pull it off the human reach it
  * planned. The mouse-count lattice and the physical pitch clamp still apply — they are the camera's
@@ -45,11 +54,21 @@ internal class KillAuraAIValues(
      */
     override val range get() = scanRange()
 
-    /** Half-angle is `Fov / 2`: 360 sees all around the player, without needing to look at anybody. */
-    override val fov by group.float("Fov", 360f, 10f..360f, "°")
+    /**
+     * Half-angle is `Fov / 2`. 180 covers the whole half-space in front of the player and nothing
+     * behind them; the 360 it used to default to let the module pick a target at the player's back,
+     * and rotating towards somebody behind you is what reads as "it aims where it should not".
+     */
+    override val fov by group.float("Fov", 180f, 10f..360f, "°")
 
     override val priority by group.enumChoice("Priority", Priority.FOV)
-    override val throughWalls by group.boolean("ThroughWalls", true)
+
+    /**
+     * Off: only an enemy the player can actually see is aimed at. On, the scan's line-of-sight filter
+     * is skipped entirely, so a target behind a wall, a floor or a corner is picked and aimed at like
+     * any other — and since it usually cannot be hit from there, the aim moves and nothing happens.
+     */
+    override val throughWalls by group.boolean("ThroughWalls", false)
     override val antiBot by group.boolean("AntiBot", true)
     override val minHealth by group.int("MinHealth", 0, 0..20, "HP")
     override val lockTarget by group.boolean("LockTarget", true)
@@ -99,8 +118,13 @@ internal class KillAuraAIValues(
 
     // --- how the rotation reaches the server -------------------------------------------------
 
-    /** Only the server sees the aim; the camera stays where the player points it. */
-    override val silent by group.boolean("Silent", true)
+    /**
+     * Off, so the aim is visible: the camera goes to the target, which is the only way to see whether
+     * the target it chose is one you wanted. `true` leaves the camera where the player points it and
+     * sends the rotation to the server alone — nothing on screen then shows what the module is doing,
+     * so a wrong target looks like no aiming at all.
+     */
+    override val silent by group.boolean("Silent", false)
     override val moveFix by group.enumChoice("MoveFix", MoveFix.SILENT)
     override val frameInterpolation by group.boolean("FrameInterpolation", true)
 
