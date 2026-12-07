@@ -147,8 +147,15 @@ private const val AI_NOTICE_MS = 15000L
 /** How long a click may wait for the aim before it is dropped instead of sent looking elsewhere. */
 private const val ATTACK_SYNC_MS = 500L
 
-/** Slack, in degrees, on top of the hitbox when judging whether the aim is already on an entity. */
-private const val ATTACK_AIM_MARGIN = 5f
+/**
+ * Slack, in degrees, on top of the hitbox when judging whether the aim is already on an entity.
+ *
+ * It covers a body that moved between the tick the rotation was measured and the tick the attack
+ * lands — not the width of the box, which [HitboxWindow] already accounts for — so it is small: at
+ * three blocks a player spans ±5.7° of yaw, and a margin of 5° on top of that was nearly as wide as
+ * the body itself.
+ */
+private const val ATTACK_AIM_MARGIN = 2f
 
 enum class Mode(override val tag: String) : Tagged {
     ASSIST("Assist"), FRICTION("Friction"), BOTH("Both")
@@ -1582,10 +1589,42 @@ internal class AimassistCore(
         if (silent) RotationManager.currentRotation ?: lastSent ?: Rotation(me.yRot, me.xRot)
         else Rotation(me.yRot, me.xRot)
 
-    /** True while the rotation the server has is already on [entity] (hitbox plus a small slack). */
+    /**
+     * True while the rotation the server has is on [entity]'s hitbox, judged per axis — see
+     * [HitboxWindow] for why a single cone around the box is the wrong shape for an attack.
+     *
+     * The delta comes from [Rotation.rotationDeltaTo], not `directionAngleTo`: the latter is the
+     * angle between two view *vectors*, which the base client documents as intentionally ignoring
+     * yaw differences at a vertical pitch, and an attack is allowed on Minecraft's own two axes.
+     * This is the gate `KillAuraAI` swings on ([attackableTarget]) and the one [onAttack] holds a
+     * player's click against, so tightening it means fewer swings sent at a body the aim is not on.
+     *
+     * The bubble that decides whether the assist *helps* ([hitboxRadius]) stays a single cone on
+     * purpose: it asks how near the crosshair is, not whether a hit would land.
+     */
     private fun aimIsOn(me: LocalPlayer, entity: LivingEntity): Boolean {
-        val angle = serverAim(me).directionAngleTo(directionTo(me, entity))
-        return angle <= hitboxRadius(me, entity) + ATTACK_AIM_MARGIN
+        val aim = serverAim(me)
+        val delta = aim.rotationDeltaTo(directionTo(me, entity))
+        // Both of Minecraft's angles are measured against the horizontal plane, so the window is
+        // converted from blocks to degrees over the horizontal distance, not the straight-line one.
+        val box = entity.boundingBox
+        val center = box.center
+        val eyes = me.eyePosition
+        val dx = center.x - eyes.x
+        val dz = center.z - eyes.z
+        val radii = HitboxWindow.radii(
+            box.maxX - box.minX,
+            box.maxZ - box.minZ,
+            box.maxY - box.minY,
+            aim.yaw.toDouble(),
+            sqrt(dx * dx + dz * dz),
+        )
+        return HitboxWindow.isOn(
+            delta.deltaYaw.toDouble(),
+            delta.deltaPitch.toDouble(),
+            radii,
+            ATTACK_AIM_MARGIN.toDouble(),
+        )
     }
 
     /** Sends the held click the moment the aim is on its entity; gives up when the wait is over. */

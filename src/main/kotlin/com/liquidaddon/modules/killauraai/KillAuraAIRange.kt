@@ -18,7 +18,8 @@ import net.ccbluex.liquidbounce.utils.range.RangeValueGroup
  * Two ranges, two jobs, exactly as in the base KillAura:
  *  - [scanRange] is how far the engine *looks* for a target (the wider interaction range plus a
  *    randomised extra, re-drawn every tick by [update]). It is what `KillAuraAI` feeds the aim
- *    engine's scan, so a target is picked up and tracked slightly before it can be hit;
+ *    engine's scan, so a target is picked up a hair before it can be hit — and no further, because a
+ *    scan that reaches well past the attack range is a scan that aims at somebody it can never hit;
  *  - [interactionRange] is how far a hit actually lands. [com.liquidaddon.modules.ModuleKillAuraAI]
  *    attacks only inside it, which is what makes `FailSwing` possible later: seen but not reachable.
  *
@@ -34,10 +35,17 @@ object KillAuraAIRange : RangeValueGroup("Range", 1f, 3f), MinecraftShortcuts {
     /**
      * Extra blocks the scan reaches past the interaction range, drawn from this span. Randomised
      * per tick ([update]) so the distance at which targets are picked up is not a constant.
+     *
+     * Half a block, not the two-to-three it used to be. Attacks are gated on [interactionRange]
+     * (`AimassistCore.attackableTarget` is called with it), so every block this adds past that is a
+     * band in which the module rotates towards an enemy it cannot hit: at the old default the scan
+     * reached 6 to 7 blocks against a 4-block attack, which is aiming at more than half again the
+     * distance a swing can travel. The span still goes up to 7 for anybody who wants that behaviour
+     * back knowingly.
      */
     private var scanRangeIncrease by floatRange(
         "ScanRangeIncrease",
-        2.0f..3.0f,
+        0.0f..0.5f,
         0.0f..7.0f,
         "blocks",
     ).onChanged { range ->
