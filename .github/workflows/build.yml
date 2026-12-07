@@ -26,25 +26,30 @@ jobs:
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v6
       - name: Build
-        run: ./gradlew build 2>&1 | tee build.log
+        # `shell: bash` on purpose: GitHub's *default* shell for a run step on Linux is `bash -e`,
+        # without pipefail, so `./gradlew build | tee` would exit with tee's status and a failed
+        # compile would be reported as a green build. Setting the shell explicitly is what adds
+        # `-o pipefail` (and it is why every other step here starts with `set -euo pipefail`).
+        shell: bash
+        run: |
+          set -euo pipefail
+          ./gradlew build 2>&1 | tee build.log
 
-      # The job log lives on a blob host that is not always reachable and expires after 90 days, so
-      # a failing build would leave nothing readable behind. The Kotlin errors are repeated as one
-      # annotation, which the check-runs API returns: `gh api repos/:owner/:repo/check-runs/:id/annotations`.
-      - name: Surface compiler errors
+      # The job log is served from a blob host that is not always reachable and expires, so a
+      # failing build would leave nothing readable behind. The tail of the log -- the Kotlin `e:`
+      # lines and Gradle's "What went wrong" block -- is emitted as an annotation, which the
+      # check-runs API returns: `gh api repos/:owner/:repo/check-runs/:job_id/annotations`.
+      - name: Surface the build log
         if: failure()
         run: |
           set +e
-          { grep -E '^e: ' build.log
-            echo '--- what went wrong ---'
-            sed -n '/What went wrong/,/^\* Try/p' build.log
-          } | head -80 > errors.txt
+          tail -n 200 build.log > errors.txt
           cat errors.txt
           python3 - <<'PY'
           text = open('errors.txt', encoding='utf-8', errors='replace').read().strip()
           if text:
               esc = text.replace('%', '%25').replace('\r', '%0D').replace('\n', '%0A')
-              print('::error title=BuildErrors::' + esc)
+              print('::error title=BuildLog::' + esc)
           PY
 
       - name: Upload build artifact
