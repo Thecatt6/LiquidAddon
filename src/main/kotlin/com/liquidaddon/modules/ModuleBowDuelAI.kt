@@ -82,6 +82,19 @@ import java.util.Random
  * answers `null` unless the arrow really lands in the target's box — so an arrow is not spent on an
  * angle that only looks right.
  *
+ * ## When nothing happens at all
+ *
+ * The engine aims only while this module hands it a target: `AimassistCore.tick` lets go on the tick
+ * `forcedTarget` answers `null`, and it is [findTarget] that answers. So "the bot does not aim" is
+ * almost never the aim's fault, it is the pick's — and the pick has four distinct refusals, each
+ * needing a different fix: nothing loaded in the world, everything discarded by `shouldBeAttacked()`
+ * (which is `ModuleAntiBot`'s opinion, and on duel servers that opinion is often wrong about real
+ * players — see `RequireAttackable`), everything past `Range`, everything without a line.
+ *
+ * `Debug` prints which one every second, on a second line next to the angle between the look the
+ * **server** has and the solution. A pick that names someone and a scarto that shrinks tick after
+ * tick is a bot that is aiming; a pick that names nobody is a bot that never had a target to aim at.
+ *
  * ## Movement, and the one module it yields to
  *
  * The bot holds a band of distance ([DuelMovement.walkInput], with hysteresis so it does not stutter
@@ -111,11 +124,31 @@ object ModuleBowDuelAI : ClientModule("BowDuelAI", Categories.LIQUIDADDON) {
 
     // --- settings -----------------------------------------------------------------------------
 
-    /** How far the bot looks for an opponent. An arrow reaches well past a sword. */
-    private val range by float("Range", 32f, 8f..64f, "blocks")
+    /**
+     * How far the bot looks for an opponent. Deliberately generous, because the real ceiling is not
+     * this number:
+     *
+     *  - past a distance that depends on the charge, **no ballistic solution exists** — the arrow
+     *    drops before it gets there — and `solveFor` answers `null`, which holds the shot. A target
+     *    in range but out of arc reads as `nessun angolo raggiunge il bersaglio`, not as a miss;
+     *  - past the client's entity-tracking distance there is no entity to pick at all.
+     *
+     * So raising this does not make the bot shoot farther; it stops the bot from *ignoring* an
+     * opponent it could have reached. Lowering it is what a duel at a known distance wants.
+     */
+    private val range by float("Range", 512f, 4f..1024f, "blocks")
 
     /** Require a clear line. An arrow does not go through a wall, so neither should the aim. */
     private val lineOfSight by boolean("LineOfSight", true)
+
+    /**
+     * Require the base's `shouldBeAttacked()` on the opponent: alive, not a friend, not the same
+     * team, and **not a bot** — which is `ModuleAntiBot`'s opinion, and on duel and minigame servers
+     * that opinion is often wrong about real players. Off means any living entity in the world is a
+     * candidate, friends included, so it is a switch to reach for when `Debug` reports that every
+     * entity was discarded by `shouldBeAttacked()` and the opponents are plainly people.
+     */
+    private val requireAttackable by boolean("RequireAttackable", true)
 
     /**
      * Simulate the whole flight before an arrow is spent on the angle. Costs one trajectory per
@@ -219,6 +252,9 @@ object ModuleBowDuelAI : ClientModule("BowDuelAI", Categories.LIQUIDADDON) {
     private var arrowsShot = 0
     private var lastHold: Hold? = Hold.NO_TARGET
     private var lastNote = ""
+
+    /** Why [findTarget] picked who it picked, or found nobody. The `Debug` line's second half. */
+    private var pickReason = "—"
     private var debugTick = 0
 
     override val tag: String
@@ -413,27 +449,79 @@ object ModuleBowDuelAI : ClientModule("BowDuelAI", Categories.LIQUIDADDON) {
 
     // --- the pieces ------------------------------------------------------------------------------
 
-    /** The nearest attackable opponent inside [range], or `null`. Re-picked every tick. */
+    /**
+     * The nearest opponent inside [range], or `null`. Re-picked every tick, never locked.
+     *
+     * It also records *why* it came back empty, in [pickReason]. "The bot does not aim" has four
+     * different causes here — nothing loaded, everything discarded by `shouldBeAttacked()`,
+     * everything too far, everything without a line — and each needs a different fix, so `Debug`
+     * names the one that applies instead of leaving it to be guessed from the outside.
+     */
     private fun findTarget(me: LocalPlayer): LivingEntity? {
-        if (mc.gameMode == null || me.isSpectator || mc.gui.screen() != null) return null
+        when {
+            mc.gameMode == null -> return noPick("nessun gameMode")
+            me.isSpectator -> return noPick("spettatore")
+            mc.gui.screen() != null -> return noPick("una schermata è aperta")
+        }
 
         val limit = range.toDouble()
         var best: LivingEntity? = null
         var bestDistance = Double.MAX_VALUE
+        var seen = 0
+        var discarded = 0
+        var tooFar = 0
+        var noLine = 0
+        var nearestSeen = Double.MAX_VALUE
 
         for (entity in world.entitiesForRendering()) {
-            if (entity === me || entity !is LivingEntity) continue
-            if (!entity.isAlive || !entity.shouldBeAttacked()) continue
+            if (entity === me || entity !is LivingEntity || !entity.isAlive) continue
+            seen++
+
+            if (requireAttackable && !entity.shouldBeAttacked()) {
+                discarded++
+                continue
+            }
 
             val distance = entity.distanceTo(me).toDouble()
-            if (distance > limit || distance >= bestDistance) continue
-            if (lineOfSight && !hasLineOfSight(me.eyePosition, entity.boundingBox.center, me)) continue
+            if (distance < nearestSeen) nearestSeen = distance
+            if (distance > limit) {
+                tooFar++
+                continue
+            }
+            if (lineOfSight && !hasLineOfSight(me.eyePosition, entity.boundingBox.center, me)) {
+                noLine++
+                continue
+            }
+            if (distance >= bestDistance) continue
 
             bestDistance = distance
             best = entity
         }
 
-        return best
+        if (best != null) {
+            pickReason = "${best.name.string} a ${"%.1f".format(bestDistance)} blocchi"
+            return best
+        }
+
+        return noPick(
+            when {
+                seen == 0 -> "nessuna entità viva caricata nel mondo"
+                discarded == seen ->
+                    "$seen entità, tutte scartate da shouldBeAttacked() (AntiBot, amico o stessa " +
+                        "squadra): prova RequireAttackable off"
+                tooFar > 0 ->
+                    "$tooFar entità oltre ${range.toInt()} blocchi (la più vicina a " +
+                        "${"%.0f".format(nearestSeen)})"
+                noLine > 0 -> "$noLine entità in vista bloccata"
+                else -> "$seen entità, nessuna selezionabile"
+            }
+        )
+    }
+
+    /** Records why the pick came back empty, and returns the `null` the caller wanted. */
+    private fun noPick(reason: String): LivingEntity? {
+        pickReason = reason
+        return null
     }
 
     /**
@@ -512,6 +600,7 @@ object ModuleBowDuelAI : ClientModule("BowDuelAI", Categories.LIQUIDADDON) {
 
         val target = engagedTarget
         val tension = mc.player?.ticksUsingItem ?: 0
+        val goal = solution
         chat(
             "§7[BowDuelAI] §f" + (target?.name?.string ?: "—") +
                 " §7d=${"%.1f".format(targetDistance)}" +
@@ -519,6 +608,18 @@ object ModuleBowDuelAI : ClientModule("BowDuelAI", Categories.LIQUIDADDON) {
                 " §7balistica=${ChargeRule.chargeForBallistics(plannedCharge, tension)}" +
                 " §7stato=${describe(lastHold)}"
         )
+
+        // The second line is the one that separates the causes. `scelta` says who was picked or why
+        // nobody was; `scarto` is the angle between the look the **server** has and the solution,
+        // which is the number the release gate compares to AimThreshold -- a scarto that shrinks is
+        // an aim that is converging, one that does not is an aim that is not being applied at all.
+        val goalText = if (goal == null) "—" else "%.1f/%.1f".format(goal.yaw, goal.pitch)
+        val deltaText = if (goal == null) {
+            "—"
+        } else {
+            "%.2f° su %.1f°".format(RotationManager.serverRotation.directionAngleTo(goal), aimThreshold)
+        }
+        chat("§7[BowDuelAI] §7scelta=§f$pickReason §7goal=§f$goalText §7scarto=§f$deltaText")
     }
 
     private fun reset() {
@@ -537,6 +638,7 @@ object ModuleBowDuelAI : ClientModule("BowDuelAI", Categories.LIQUIDADDON) {
         lastShotMs = -SHOT_PAUSE_MS
         lastHold = Hold.NO_TARGET
         lastNote = ""
+        pickReason = "—"
         debugTick = 0
     }
 
