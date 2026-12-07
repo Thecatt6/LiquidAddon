@@ -53,6 +53,23 @@ jobs:
           name: addon
           path: build/libs/*.jar
 
+      # `withSourcesJar()` puts a second jar in build/libs and the artifact glob takes both, so the
+      # artifact's size alone does not say which jars a build really produced. The listing goes into
+      # the job summary, which the check-runs API returns as `output.summary`.
+      - name: Report what was built
+        if: always()
+        run: |
+          {
+            echo '### build/libs'
+            echo '```'
+            ls -l build/libs 2>/dev/null || echo '(directory missing)'
+            echo '```'
+            echo '### jar the release step would pick'
+            echo '```'
+            find build/libs -name '*.jar' -not -name '*-sources.jar' 2>/dev/null | head -n1 || true
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
       
 
       - name: Publish snapshot release
