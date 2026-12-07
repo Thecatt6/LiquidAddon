@@ -62,7 +62,11 @@ jobs:
         if: always()
         run: |
           set +e
-          { echo '--- build/libs ---'
+          { echo '--- every jar under build/ ---'
+            find build -name '*.jar' -printf '%s %p\n' 2>/dev/null || echo '(none)'
+            echo '--- gradle tasks that ran ---'
+            grep -E '^> Task |BUILD SUCCESSFUL|BUILD FAILED|actionable tasks' build.log 2>/dev/null | head -60 || true
+            echo '--- build/libs ---'
             ls -l build/libs 2>/dev/null || echo '(directory missing)'
             echo '--- sizes ---'
             stat -c '%s %n' build/libs/*.jar 2>/dev/null || true
