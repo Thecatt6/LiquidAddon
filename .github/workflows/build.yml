@@ -26,13 +26,73 @@ jobs:
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v6
       - name: Build
-        run: ./gradlew build
+        # `shell: bash` on purpose: GitHub's *default* shell for a run step on Linux is `bash -e`,
+        # without pipefail, so `./gradlew build | tee` would exit with tee's status and a failed
+        # compile would be reported as a green build. Setting the shell explicitly is what adds
+        # `-o pipefail` (and it is why every other step here starts with `set -euo pipefail`).
+        shell: bash
+        run: |
+          set -euo pipefail
+          ./gradlew build 2>&1 | tee build.log
+
+      # The job log is served from a blob host that is not always reachable and expires, so a
+      # failing build would leave nothing readable behind. The tail of the log -- the Kotlin `e:`
+      # lines and Gradle's "What went wrong" block -- is emitted as an annotation, which the
+      # check-runs API returns: `gh api repos/:owner/:repo/check-runs/:job_id/annotations`.
+      - name: Surface the build log
+        if: failure()
+        run: |
+          set +e
+          tail -n 200 build.log > errors.txt
+          cat errors.txt
+          python3 - <<'PY'
+          text = open('errors.txt', encoding='utf-8', errors='replace').read().strip()
+          if text:
+              esc = text.replace('%', '%25').replace('\r', '%0D').replace('\n', '%0A')
+              print('::error title=BuildLog::' + esc)
+          PY
 
       - name: Upload build artifact
         uses: actions/upload-artifact@v7
         with:
           name: addon
           path: build/libs/*.jar
+
+      # `withSourcesJar()` puts a second jar in build/libs and the artifact glob takes both, so the
+      # artifact's size alone does not say which jars a build really produced. The listing is
+      # emitted twice: into the job summary for the web UI, and as a notice annotation, because the
+      # summary is not exposed by the REST API while annotations are
+      # (`gh api repos/:owner/:repo/check-runs/:job_id/annotations`).
+      - name: Report what was built
+        if: always()
+        run: |
+          set +e
+          { echo '--- every jar under build/ ---'
+            find build -name '*.jar' -printf '%s %p\n' 2>/dev/null || echo '(none)'
+            echo '--- gradle tasks that ran ---'
+            grep -E '^> Task |BUILD SUCCESSFUL|BUILD FAILED|actionable tasks' build.log 2>/dev/null | head -60 || true
+            echo '--- build/libs ---'
+            ls -l build/libs 2>/dev/null || echo '(directory missing)'
+            echo '--- sizes ---'
+            stat -c '%s %n' build/libs/*.jar 2>/dev/null || true
+            echo '--- the jar the release step would pick ---'
+            find build/libs -name '*.jar' -not -name '*-sources.jar' 2>/dev/null | head -n1 || true
+            echo '--- BowDuelAI inside it ---'
+            JAR=$(find build/libs -name '*.jar' -not -name '*-sources.jar' 2>/dev/null | head -n1)
+            if [ -n "$JAR" ]; then unzip -l "$JAR" | grep -ci 'bowduel\|BowDuel' || echo 0; fi
+          } > built.txt
+          cat built.txt
+          {
+            echo '### build/libs'
+            echo '```'
+            cat built.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          python3 - <<'PY'
+          text = open('built.txt', encoding='utf-8', errors='replace').read().strip()
+          esc = text.replace('%', '%25').replace('\r', '%0D').replace('\n', '%0A')
+          print('::notice title=BuiltArtifacts::' + esc)
+          PY
 
       
 
