@@ -415,7 +415,7 @@ object ModuleBowDuelAI : ClientModule("BowDuelAI", Categories.LIQUIDADDON) {
 
     /** The nearest attackable opponent inside [range], or `null`. Re-picked every tick. */
     private fun findTarget(me: LocalPlayer): LivingEntity? {
-        if (mc.gameMode == null || me.isSpectator || mc.screen != null) return null
+        if (mc.gameMode == null || me.isSpectator || mc.gui.screen() != null) return null
 
         val limit = range.toDouble()
         var best: LivingEntity? = null
