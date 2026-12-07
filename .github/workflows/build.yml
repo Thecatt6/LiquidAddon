@@ -54,21 +54,36 @@ jobs:
           path: build/libs/*.jar
 
       # `withSourcesJar()` puts a second jar in build/libs and the artifact glob takes both, so the
-      # artifact's size alone does not say which jars a build really produced. The listing goes into
-      # the job summary, which the check-runs API returns as `output.summary`.
+      # artifact's size alone does not say which jars a build really produced. The listing is
+      # emitted twice: into the job summary for the web UI, and as a notice annotation, because the
+      # summary is not exposed by the REST API while annotations are
+      # (`gh api repos/:owner/:repo/check-runs/:job_id/annotations`).
       - name: Report what was built
         if: always()
         run: |
+          set +e
+          { echo '--- build/libs ---'
+            ls -l build/libs 2>/dev/null || echo '(directory missing)'
+            echo '--- sizes ---'
+            stat -c '%s %n' build/libs/*.jar 2>/dev/null || true
+            echo '--- the jar the release step would pick ---'
+            find build/libs -name '*.jar' -not -name '*-sources.jar' 2>/dev/null | head -n1 || true
+            echo '--- BowDuelAI inside it ---'
+            JAR=$(find build/libs -name '*.jar' -not -name '*-sources.jar' 2>/dev/null | head -n1)
+            if [ -n "$JAR" ]; then unzip -l "$JAR" | grep -ci 'bowduel\|BowDuel' || echo 0; fi
+          } > built.txt
+          cat built.txt
           {
             echo '### build/libs'
             echo '```'
-            ls -l build/libs 2>/dev/null || echo '(directory missing)'
-            echo '```'
-            echo '### jar the release step would pick'
-            echo '```'
-            find build/libs -name '*.jar' -not -name '*-sources.jar' 2>/dev/null | head -n1 || true
+            cat built.txt
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
+          python3 - <<'PY'
+          text = open('built.txt', encoding='utf-8', errors='replace').read().strip()
+          esc = text.replace('%', '%25').replace('\r', '%0D').replace('\n', '%0A')
+          print('::notice title=BuiltArtifacts::' + esc)
+          PY
 
       
 
