@@ -17,7 +17,7 @@ fabric-kotlin = "1.14.1+kotlin.2.4.20"
 # metadata carries `mod_version` alone - `0.42.0`, which is what the in-game probe of
 # `/liquidaddon ai` reads - while maven publishes `mod_version + "+" + minecraft`, i.e.
 # `0.42.0+26.3` (see `publishVersion` in the client's build script). The pin is the maven one.
-liquidbounce = "0.42.0+26.3"
+liquidbounce = "0.43.0+"
 
 [libraries]
 minecraft = { group = "com.mojang", name = "minecraft", version.ref = "minecraft" }
