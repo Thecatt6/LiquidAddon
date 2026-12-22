@@ -93,7 +93,7 @@ import kotlin.random.Random
  * press the same key at what is under the crosshair, and two schedulers doing it is two hits where
  * one was wanted.
  */
-object ModuleTriggerBot : ClientModule("TriggerBot", Categories.LIQUIDADDON) {
+object ModuleTriggerBotNew : ClientModule("TriggerBot 1.21+", Categories.LIQUIDADDON) {
 
     // --- settings -----------------------------------------------------------------------------
 

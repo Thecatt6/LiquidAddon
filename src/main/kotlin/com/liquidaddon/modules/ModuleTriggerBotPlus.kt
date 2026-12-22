@@ -140,7 +140,7 @@ import kotlin.random.Random
  *   Debug             print every trigger
  */
 object ModuleTriggerBotPlus : ClientModule(
-    "TriggerBotPlus",
+    "TriggerBot 1.8",
     Categories.LIQUIDADDON,
     aliases = listOf("EarlyTrigger", "TriggerPlus")
 ) {
